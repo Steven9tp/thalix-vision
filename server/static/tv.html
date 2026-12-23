@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Thalix Vision — Vista TV</title>
+  <link rel="icon" type="image/png" href="/static/thalix-logo.png" />
+  <style>
+    :root { --tv-top-h: clamp(32px, 3.6vh, 42px); }
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000000;
+      color: #f4f4f5;
+      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      user-select: none;
+    }
+    [hidden] { display: none !important; }
+
+    /* Barra superior compacta: logo + hora activa */
+    .tv-topbar-slim {
+      height: var(--tv-top-h);
+      width: 100vw;
+      background: #09090b;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+      padding: 0 max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .tv-top-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .tv-top-logo {
+      width: clamp(18px, 2vh, 24px);
+      height: clamp(18px, 2vh, 24px);
+      object-fit: contain;
+      display: block;
+    }
+    .tv-top-brand {
+      font-size: clamp(0.78rem, 1.45vh, 0.96rem);
+      font-weight: 800;
+      color: #ffffff;
+      letter-spacing: -0.2px;
+      white-space: nowrap;
+    }
+    .tv-clock {
+      font-size: clamp(0.78rem, 1.45vh, 0.96rem);
+      font-weight: 700;
+      color: #e4e4e7;
+      font-variant-numeric: tabular-nums;
+      padding-left: 10px;
+      border-left: 1px solid rgba(255, 255, 255, 0.16);
+      white-space: nowrap;
+    }
+    .tv-top-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .tv-pill-sm {
+      font-size: clamp(0.68rem, 1.25vh, 0.8rem);
+      font-weight: 700;
+      color: #d4d4d8;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 999px;
+      padding: 4px 11px;
+      cursor: pointer;
+    }
+    .tv-pill-sm:hover,
+    .tv-pill-sm.tv-pill-focused {
+      background: #ffffff;
+      color: #111111;
+      border-color: #ffffff;
+    }
+
+    /* Escenario TV sin marcos innecesarios */
+    .tv-stage {
+      position: relative;
+      width: 100vw;
+      height: calc(100dvh - var(--tv-top-h));
+      background: #000000;
+      overflow: hidden;
+    }
+    .tv-grid-full {
+      width: 100%;
+      height: 100%;
+      display: grid;
+      gap: 2px;
+      padding: 2px;
+      background: #000000;
+    }
+    .tv-tile {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      background: #0c0c0e;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border: 2px solid transparent;
+      border-radius: 3px;
+      cursor: pointer;
+      transition: border-color 0.15s ease;
+    }
+    .tv-tile.tv-focused {
+      border-color: #ffffff;
+    }
+    .tv-tile img {
+      width: 100%;
+      height: 100%;
+      display: block;
+      object-fit: contain;
+      background: #000000;
+    }
+    .tv-grid-full.fit-cover .tv-tile img {
+      object-fit: cover;
+    }
+    .tv-tile-ph {
+      color: #71717a;
+      font-size: 0.9rem;
+    }
+
+    /* Franja inferior discreta con nombre + mini grafica PnL */
+    .tv-tile-bar {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 28px;
+      padding: 0 8px;
+      background: linear-gradient(180deg, rgba(9, 9, 11, 0) 0%, rgba(9, 9, 11, 0.88) 45%);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .tv-tile-name-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .tv-tile-name {
+      color: #ffffff;
+      font-size: 0.78rem;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .tv-pnl-box {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .tv-pnl-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .tv-pnl-tag {
+      font-size: 0.66rem;
+      font-weight: 800;
+      color: #a1a1aa;
+      max-width: 52px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .tv-pnl-svg {
+      width: 44px;
+      height: 15px;
+      display: block;
+    }
+    .tv-pnl-pct {
+      font-size: 0.72rem;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+    }
+    .tv-pnl-pct.pos { color: #22c55e; }
+    .tv-pnl-pct.neg { color: #ef4444; }
+    .tv-pnl-pct.neu { color: #a1a1aa; font-weight: 600; }
+    .tv-pnl-neu-dash {
+      display: inline-block;
+      width: 14px;
+      height: 2px;
+      border-radius: 2px;
+      background: #52525b;
+    }
+
+    .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+    .dot-green { background: #22c55e; }
+    .dot-red { background: #ef4444; }
+
+    /* Temporizador de 15s */
+    .focus-bar {
+      position: fixed;
+      top: 34px; left: 0; right: 0;
+      height: 3px;
+      background: rgba(255, 255, 255, 0.16);
+      z-index: 20;
+    }
+    .focus-progress {
+      height: 100%;
+      width: 100%;
+      background: #ffffff;
+      transform-origin: left center;
+      transition: transform 0.25s linear;
+    }
+    .focus-badge {
+      position: fixed;
+      top: 44px;
+      right: 12px;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 5px 12px;
+      border-radius: 8px;
+      background: rgba(17, 17, 17, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      color: #ffffff;
+      font-size: 0.82rem;
+      z-index: 20;
+    }
+    .focus-timer { color: #e4e4e7; font-variant-numeric: tabular-nums; font-weight: 700; }
+
+    /* Panel izquierdo deslizable para control remoto */
+    .tv-drawer-backdrop {
+      position: fixed;
+      inset: 34px 0 0 0;
+      background: rgba(0, 0, 0, 0.45);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.25s ease;
+      z-index: 35;
+    }
+    .tv-drawer-backdrop.open {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    .tv-drawer {
+      position: fixed;
+      top: 34px;
+      left: 0;
+      bottom: 0;
+      width: 300px;
+      max-width: 90vw;
+      background: #111111;
+      border-right: 1px solid rgba(255, 255, 255, 0.14);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transform: translateX(-100%);
+      transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+      z-index: 40;
+      overflow-y: auto;
+    }
+    .tv-drawer.open { transform: translateX(0); }
+    .tv-drawer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 10px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    .tv-drawer-title { font-size: 0.96rem; font-weight: 800; color: #ffffff; }
+    .tv-drawer-hint { font-size: 0.72rem; color: #a1a1aa; }
+    .tv-drawer-item {
+      width: 100%;
+      background: #18181b;
+      border: 1.5px solid rgba(255, 255, 255, 0.12);
+      border-radius: 12px;
+      padding: 11px 12px;
+      color: #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 0.86rem;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: left;
+      outline: none;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .tv-drawer-item.focused,
+    .tv-drawer-item:hover,
+    .tv-drawer-item:focus {
+      background: #27272a;
+      border-color: #ffffff;
+    }
+    .tv-drawer-val {
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: #d4d4d8;
+      background: rgba(255, 255, 255, 0.1);
+      padding: 3px 9px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .tv-drawer-keybox {
+      background: #18181b;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 12px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .tv-drawer-keybox label { font-size: 0.76rem; font-weight: 700; color: #d4d4d8; }
+    .tv-drawer-keyrow { display: flex; gap: 6px; }
+    .tv-drawer-keyrow input {
+      flex: 1;
+      min-width: 0;
+      height: 36px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: #09090b;
+      color: #ffffff;
+      padding: 0 10px;
+      font-family: Consolas, monospace;
+      font-size: 0.88rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      outline: none;
+    }
+    .tv-drawer-keyrow input:focus { border-color: #ffffff; }
+    .tv-drawer-keyrow button {
+      height: 36px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: none;
+      background: #ffffff;
+      color: #111111;
+      font-size: 0.8rem;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .tv-drawer-msg { font-size: 0.76rem; color: #fca5a5; min-height: 14px; }
+    .tv-drawer-danger { color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); margin-top: auto; }
+
+    .empty-state {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      color: #a1a1aa;
+    }
+    .empty-title { font-size: 1.15rem; font-weight: 700; color: #f4f4f5; }
+    .conn-indicator {
+      position: fixed;
+      top: 44px;
+      left: 12px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 12px;
+      border-radius: 8px;
+      background: rgba(17, 17, 17, 0.9);
+      border: 1px solid rgba(239, 68, 68, 0.5);
+      color: #fecaca;
+      font-size: 0.78rem;
+      z-index: 30;
+    }
+  </style>
+</head>
+<body>
+  <header class="tv-topbar-slim">
+    <div class="tv-top-left">
+      <img src="/static/thalix-logo.png" alt="Thalix Vision" class="tv-top-logo" />
+      <span class="tv-top-brand">Thalix Vision</span>
+      <span id="tv-clock" class="tv-clock">--:--:--</span>
+    </div>
+    <div class="tv-top-right">
+      <span id="tv-page-badge" class="tv-pill-sm" hidden>1 / 1</span>
+      <button id="tv-hint-pill" type="button" class="tv-pill-sm">Ajustes</button>
+    </div>
+  </header>
+
+  <main class="tv-stage">
+    <div id="focus-bar" class="focus-bar" hidden>
+      <div id="focus-progress" class="focus-progress"></div>
+    </div>
+    <div id="focus-badge" class="focus-badge" hidden>
+      <span id="focus-name">—</span>
+      <span id="focus-timer" class="focus-timer">15 s</span>
+    </div>
+
+    <div id="tv-grid" class="tv-grid-full"></div>
+
+    <div id="empty-state" class="empty-state" hidden>
+      <div class="empty-title" id="empty-title-text">Sin equipos para mostrar</div>
+    </div>
+
+    <div id="conn-indicator" class="conn-indicator" hidden>
+      <span class="dot dot-red"></span>
+      <span>Reconectando</span>
+    </div>
+  </main>
+
+  <div id="tv-drawer-backdrop" class="tv-drawer-backdrop"></div>
+  <aside id="tv-drawer" class="tv-drawer" aria-hidden="true">
+    <div class="tv-drawer-head">
+      <span class="tv-drawer-title">Ajustes TV</span>
+      <span class="tv-drawer-hint">→ Volver</span>
+    </div>
+
+    <button id="tv-opt-perview" type="button" class="tv-drawer-item" data-didx="0">
+      <span>Pantallas por vista</span>
+      <span id="tv-val-perview" class="tv-drawer-val">Auto</span>
+    </button>
+
+    <button id="tv-opt-fit" type="button" class="tv-drawer-item" data-didx="1">
+      <span>Encuadre</span>
+      <span id="tv-val-fit" class="tv-drawer-val">Ajustar</span>
+    </button>
+
+    <button id="tv-opt-pnl" type="button" class="tv-drawer-item" data-didx="2">
+      <span>Gráfica PnL</span>
+      <span id="tv-val-pnl" class="tv-drawer-val">Visible</span>
+    </button>
+
+    <button id="tv-opt-timeout" type="button" class="tv-drawer-item" data-didx="3">
+      <span>Auto-retorno</span>
+      <span id="tv-val-timeout" class="tv-drawer-val">15 s</span>
+    </button>
+
+    <div class="tv-drawer-keybox">
+      <label for="tv-drawer-code-input">Clave de pantalla</label>
+      <div class="tv-drawer-keyrow">
+        <input id="tv-drawer-code-input" type="text" maxlength="9" placeholder="XXXX-XXXX" />
+        <button id="tv-drawer-code-apply" type="button">Aplicar</button>
+      </div>
+      <div id="tv-drawer-msg" class="tv-drawer-msg"></div>
+    </div>
+
+    <button id="tv-opt-net" type="button" class="tv-drawer-item" data-didx="4">
+      <span>Red / Puerto</span>
+      <span id="tv-val-net" class="tv-drawer-val">—</span>
+    </button>
+
+    <button id="tv-opt-logout" type="button" class="tv-drawer-item tv-drawer-danger" data-didx="5">
+      <span>Cerrar sesión TV</span>
+      <span>›</span>
+    </button>
+  </aside>
+
+  <script src="/static/tv.js?v=13"></script>
+</body>
+</html>

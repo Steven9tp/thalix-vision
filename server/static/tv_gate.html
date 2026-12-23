@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Thalix Vision — Acceso TV</title>
+  <link rel="icon" type="image/png" href="/static/thalix-logo.png" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    [hidden] { display: none !important; }
+    body {
+      font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+      background: #08080a;
+      color: #ffffff;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      position: relative;
+      overflow: hidden;
+    }
+    .wave-bg {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      opacity: 0.55;
+      background:
+        radial-gradient(circle at 22% 38%, rgba(255, 255, 255, 0.08), transparent 46%),
+        radial-gradient(circle at 78% 72%, rgba(255, 255, 255, 0.05), transparent 42%);
+    }
+    .tv-shell {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      max-width: 820px;
+      background: rgba(14, 14, 17, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.11);
+      border-radius: 26px;
+      backdrop-filter: blur(22px);
+      display: grid;
+      grid-template-columns: 0.9fr 1.1fr;
+      overflow: hidden;
+      box-shadow: 0 30px 70px rgba(0, 0, 0, 0.7);
+    }
+    .tv-brand-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      padding: 36px 28px;
+      text-align: center;
+    }
+    .tv-logo-img {
+      width: 112px;
+      height: 112px;
+      object-fit: contain;
+      filter: drop-shadow(0 10px 26px rgba(255, 255, 255, 0.12));
+    }
+    .tv-brand-title {
+      font-size: 1.6rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+    .tv-port-pill {
+      padding: 4px 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.06);
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: #d4d4d8;
+    }
+    .tv-form-col {
+      background: rgba(20, 20, 24, 0.9);
+      border-left: 1px solid rgba(255, 255, 255, 0.08);
+      margin: 14px;
+      border-radius: 20px;
+      padding: 32px 30px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 16px;
+    }
+    .tv-gate-input {
+      width: 100%;
+      height: 58px;
+      border-radius: 14px;
+      border: 1.5px solid rgba(255, 255, 255, 0.18);
+      background: rgba(255, 255, 255, 0.04);
+      color: #ffffff;
+      text-align: center;
+      font-family: Consolas, monospace;
+      font-size: 1.7rem;
+      font-weight: 800;
+      letter-spacing: 6px;
+      text-transform: uppercase;
+      outline: none;
+    }
+    .tv-gate-input:focus {
+      border-color: #ffffff;
+      background: rgba(255, 255, 255, 0.08);
+    }
+    .tv-name-input {
+      width: 100%;
+      height: 44px;
+      border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.04);
+      color: #ffffff;
+      text-align: center;
+      font-size: 0.92rem;
+      outline: none;
+      padding: 0 14px;
+    }
+    .tv-name-input:focus { border-color: #ffffff; }
+    .tv-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.84rem;
+      color: #d4d4d8;
+      cursor: pointer;
+    }
+    .tv-check input { width: 16px; height: 16px; accent-color: #ffffff; }
+    .tv-btn-white {
+      height: 48px;
+      border-radius: 12px;
+      border: none;
+      background: #ffffff;
+      color: #09090b;
+      font-size: 0.96rem;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .tv-btn-white:focus { outline: 3px solid rgba(255, 255, 255, 0.45); outline-offset: 2px; }
+    .tv-btn-ghost {
+      height: 40px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: transparent;
+      color: #d4d4d8;
+      font-size: 0.84rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .tv-btn-ghost:focus { border-color: #ffffff; color: #ffffff; }
+    .tv-err {
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid rgba(239, 68, 68, 0.4);
+      color: #fca5a5;
+      padding: 8px 12px;
+      border-radius: 10px;
+      font-size: 0.82rem;
+      text-align: center;
+    }
+    @media (max-width: 720px) {
+      .tv-shell { grid-template-columns: 1fr; }
+      .tv-form-col { margin: 10px; border-left: none; padding: 24px 20px; }
+      .tv-brand-col { padding: 24px 20px 8px; }
+      .tv-logo-img { width: 76px; height: 76px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wave-bg" aria-hidden="true"></div>
+  <main class="tv-shell">
+    <section class="tv-brand-col">
+      <img src="/static/thalix-logo.png" alt="Thalix Vision" class="tv-logo-img" />
+      <div class="tv-brand-title">Thalix Vision</div>
+      <span class="tv-port-pill">Puerto <span id="tv-port-lbl">—</span></span>
+    </section>
+
+    <section class="tv-form-col">
+      <h1 style="font-size: 1.45rem; font-weight: 800;">Acceso TV</h1>
+      <form id="tv-gate-form" style="display: flex; flex-direction: column; gap: 12px;">
+        <input id="tv-code-input" class="tv-gate-input" type="text" maxlength="9" autocomplete="off" placeholder="XXXX-XXXX" required />
+        <input id="tv-name-input" class="tv-name-input" type="text" maxlength="40" placeholder="Nombre de TV (opcional)" />
+        <label class="tv-check">
+          <input id="tv-remember-chk" type="checkbox" />
+          <span>Guardar credenciales en esta TV</span>
+        </label>
+        <div id="tv-gate-err" class="tv-err" hidden></div>
+        <button type="submit" class="tv-btn-white" id="tv-gate-submit">Vincular</button>
+      </form>
+      <button type="button" id="tv-gate-net-btn" class="tv-btn-ghost" hidden>Dirección / Puerto</button>
+    </section>
+  </main>
+
+  <script>
+    const form = document.getElementById('tv-gate-form');
+    const codeInput = document.getElementById('tv-code-input');
+    const nameInput = document.getElementById('tv-name-input');
+    const remChk = document.getElementById('tv-remember-chk');
+    const errEl = document.getElementById('tv-gate-err');
+    const btnEl = document.getElementById('tv-gate-submit');
+    const portLbl = document.getElementById('tv-port-lbl');
+    portLbl.textContent = window.location.port || (window.location.protocol === 'https:' ? '443' : '80');
+
+    const netBtn = document.getElementById('tv-gate-net-btn');
+    if (window.ThalixAndroidTV && typeof window.ThalixAndroidTV.openNetworkSetup === 'function') {
+      netBtn.hidden = false;
+      netBtn.addEventListener('click', () => window.ThalixAndroidTV.openNetworkSetup());
+      if (typeof window.ThalixAndroidTV.getRememberAccess === 'function') {
+        remChk.checked = Boolean(window.ThalixAndroidTV.getRememberAccess());
+      }
+    }
+
+    codeInput.focus();
+    codeInput.addEventListener('input', () => {
+      const clean = codeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+      codeInput.value = clean.length > 4 ? `${clean.slice(0, 4)}-${clean.slice(4)}` : clean;
+    });
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      errEl.hidden = true;
+      btnEl.disabled = true;
+      btnEl.textContent = 'Vinculando...';
+      try {
+        if (window.ThalixAndroidTV && typeof window.ThalixAndroidTV.setRememberAccess === 'function') {
+          window.ThalixAndroidTV.setRememberAccess(Boolean(remChk.checked));
+        }
+        const res = await fetch('/api/tv/pair', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            code: codeInput.value.trim().toUpperCase(),
+            name: nameInput.value.trim(),
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          errEl.textContent = data.detail || 'Clave inválida o ya utilizada.';
+          errEl.hidden = false;
+          return;
+        }
+        window.location.href = '/tv';
+      } catch (_) {
+        errEl.textContent = 'No se pudo conectar con el servidor.';
+        errEl.hidden = false;
+      } finally {
+        btnEl.disabled = false;
+        btnEl.textContent = 'Vincular';
+      }
+    });
+  </script>
+</body>
+</html>

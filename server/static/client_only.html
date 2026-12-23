@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Thalix Vision — Acceso Restringido</title>
+  <link rel="icon" type="image/png" href="/static/thalix-logo.png" />
+  <link rel="stylesheet" href="/static/styles.css?v=7" />
+  <style>
+    body {
+      background: #e4e4e7;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+
+    .client-only-card {
+      width: 100%;
+      max-width: 480px;
+      background: #ffffff;
+      border-radius: 20px;
+      padding: 34px 30px;
+      border: 1px solid #d4d4d8;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.12);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      text-align: center;
+    }
+
+    .client-only-logo {
+      width: 60px;
+      height: 60px;
+      border-radius: 14px;
+      background: #111111;
+      padding: 9px;
+      margin: 0 auto;
+    }
+
+    .client-only-logo img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+  </style>
+</head>
+<body>
+  <main class="client-only-card">
+    <div class="client-only-logo">
+      <img src="/static/thalix-logo.png" alt="Thalix Vision" />
+    </div>
+    <div>
+      <span class="role-chip role-client">Rol Cliente</span>
+      <h1 style="font-size: 1.38rem; font-weight: 800; color: #09090b; margin-top: 10px;">Panel exclusivo de Administrador</h1>
+      <p style="font-size: 0.9rem; color: #52525b; margin-top: 8px; line-height: 1.5;">
+        Tu cuenta tiene rol <strong>Cliente</strong>. Solo el Administrador puede visualizar las demás computadoras, aceptar equipos y gestionar la proyección en TV.
+      </p>
+      <p style="font-size: 0.84rem; color: #71717a; margin-top: 8px; line-height: 1.45;">
+        Para transmitir tu pantalla o editar tus ajustes de red, utiliza la aplicación <strong>Thalix Vision</strong> instalada en esta PC.
+      </p>
+    </div>
+
+    <button id="btn-client-logout" type="button" class="btn-primary" style="width: 100%; height: 44px; border-radius: 999px;">
+      Cerrar sesión e ingresar con otra cuenta
+    </button>
+  </main>
+
+  <script>
+    document.getElementById('btn-client-logout').addEventListener('click', async () => {
+      await fetch('/api/logout', { method: 'POST' });
+      window.location.href = '/login';
+    });
+  </script>
+</body>
+</html>

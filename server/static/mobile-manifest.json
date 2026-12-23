@@ -1,0 +1,10 @@
+{
+  "name": "Thalix Vision Móvil",
+  "short_name": "Thalix",
+  "start_url": "/mobile",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#e4e4e7",
+  "theme_color": "#111111",
+  "description": "App móvil de Thalix Vision (rol Administrador o Cliente)."
+}

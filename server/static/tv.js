@@ -1,0 +1,753 @@
+(() => {
+  "use strict";
+
+  const gridEl = document.getElementById("tv-grid");
+  const emptyEl = document.getElementById("empty-state");
+  const emptyTitleEl = document.getElementById("empty-title-text");
+  const connIndicator = document.getElementById("conn-indicator");
+  const clockEl = document.getElementById("tv-clock");
+  const pageBadgeEl = document.getElementById("tv-page-badge");
+  const hintPillEl = document.getElementById("tv-hint-pill");
+
+  const focusBar = document.getElementById("focus-bar");
+  const focusProgress = document.getElementById("focus-progress");
+  const focusBadge = document.getElementById("focus-badge");
+  const focusName = document.getElementById("focus-name");
+  const focusTimer = document.getElementById("focus-timer");
+
+  const drawerEl = document.getElementById("tv-drawer");
+  const drawerBackdrop = document.getElementById("tv-drawer-backdrop");
+  const drawerItems = Array.from(drawerEl.querySelectorAll(".tv-drawer-item"));
+  const drawerCodeInput = document.getElementById("tv-drawer-code-input");
+  const drawerCodeApply = document.getElementById("tv-drawer-code-apply");
+  const drawerMsg = document.getElementById("tv-drawer-msg");
+
+  const PER_VIEW_OPTIONS = [0, 1, 2, 4, 6, 9];
+  const TIMEOUT_OPTIONS = [15, 60, 180, 300];
+  const PINNED_SAFETY_SEC = 600; // 10 min de seguridad si se olvida fijada
+
+  const pcMap = new Map();
+  let tvConfig = {
+    mode: "grid",
+    focused_pc_id: null,
+    hidden_pcs: [],
+    fit_mode: "contain",
+    focus_until: null,
+    focus_pinned: false,
+    auto_return_seconds: 15,
+  };
+  let tvSession = {
+    screens_per_view: 0,
+    pc_ids: [],
+    fit_mode: "contain",
+    show_pnl: true,
+    focus_timeout_sec: 15,
+    port: window.location.port || "8080",
+  };
+
+  let currentPage = 0;
+  let selectedIdx = 0;
+  let lastCols = 1;
+  let lastRenderedKey = "";
+  let topBarFocused = false;
+  let localFocus = { pcId: null, until: 0, totalSec: 15, pinned: false, timer: null };
+  let drawerOpen = false;
+  let drawerIdx = 0;
+  let ws = null;
+  let reconnectTimer = null;
+  let pingTimer = null;
+  let countdownTimer = null;
+
+  function updateClock() {
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, "0");
+    const mm = String(now.getMinutes()).padStart(2, "0");
+    const ss = String(now.getSeconds()).padStart(2, "0");
+    clockEl.textContent = `${hh}:${mm}:${ss}`;
+  }
+  updateClock();
+  setInterval(updateClock, 1000);
+
+  function frameDataUrl(base64Data, fmt) {
+    const safeFmt = fmt === "webp" || fmt === "png" ? fmt : "jpeg";
+    return `data:image/${safeFmt};base64,${base64Data}`;
+  }
+
+  function formatDurationLabel(sec) {
+    const s = Number(sec || 15);
+    if (s >= 60) return `${Math.round(s / 60)} min`;
+    return `${s} s`;
+  }
+
+  function buildSparkSvg(series, deltaPct, status = "") {
+    const pts = Array.isArray(series) ? series.map(Number).filter(Number.isFinite) : [];
+    if (pts.length < 2) return "";
+    const min = Math.min(...pts);
+    const max = Math.max(...pts);
+    const span = max - min;
+    const w = 44;
+    const h = 15;
+    const coords = pts.map((v, i) => {
+      const x = (i / (pts.length - 1)) * w;
+      const y = span < 1e-6 ? h / 2 : h - 2 - ((v - min) / span) * (h - 4);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    }).join(" ");
+    const st = status || (Number(deltaPct) > 0 ? "pos" : (Number(deltaPct) < 0 ? "neg" : "neu"));
+    const color = st === "pos" ? "#22c55e" : (st === "neg" ? "#ef4444" : "#a1a1aa");
+    return `<svg class="tv-pnl-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><polyline fill="none" stroke="${color}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="${coords}"/></svg>`;
+  }
+
+  function buildDualPnlHtml(pnl) {
+    if (tvSession.show_pnl === false || !pnl || pnl.enabled === false) return "";
+    const list = Array.isArray(pnl.companies) && pnl.companies.length > 0 ? pnl.companies : [];
+    if (!list.length) {
+      return `<span class="tv-pnl-item"><span class="tv-pnl-neu-dash"></span><span class="tv-pnl-pct neu">Neutro</span></span>`;
+    }
+    return list.map((c) => {
+      const tag = String(c.name || "E").replace(/[<>&"]/g, "");
+      const pts = Array.isArray(c.series) ? c.series : [];
+      const isNeutral = Boolean(c.neutral) || c.waiting || c.source === "unlinked" || c.source === "empty" || pts.length < 2;
+      if (isNeutral) {
+        return `<span class="tv-pnl-item"><span class="tv-pnl-tag">${tag}</span><span class="tv-pnl-neu-dash"></span><span class="tv-pnl-pct neu">${c.waiting ? "Sin datos" : "Neutro"}</span></span>`;
+      }
+      const d = Number(c.delta_pct || 0);
+      const st = c.status || (d > 0 ? "pos" : (d < 0 ? "neg" : "neu"));
+      const sign = d > 0 ? "+" : "";
+      return `<span class="tv-pnl-item"><span class="tv-pnl-tag">${tag}</span>${buildSparkSvg(pts, d, st)}<span class="tv-pnl-pct ${st}">${sign}${d}%</span></span>`;
+    }).join("");
+  }
+
+  function getAllowedPcs() {
+    const hiddenSet = new Set(tvConfig.hidden_pcs || []);
+    const keyPcFilter = Array.isArray(tvSession.pc_ids) && tvSession.pc_ids.length > 0 ? new Set(tvSession.pc_ids) : null;
+    return Array.from(pcMap.values()).filter((p) => {
+      if (p.status !== "accepted") return false;
+      if (hiddenSet.has(p.pc_id)) return false;
+      if (keyPcFilter && !keyPcFilter.has(p.pc_id)) return false;
+      return true;
+    });
+  }
+
+  function getActiveFocus() {
+    if (tvConfig.mode === "focus" && tvConfig.focused_pc_id && pcMap.has(tvConfig.focused_pc_id)) {
+      return {
+        pcId: tvConfig.focused_pc_id,
+        until: tvConfig.focus_pinned ? null : Number(tvConfig.focus_until || 0),
+        totalSec: tvConfig.focus_pinned ? 0 : Number(tvConfig.auto_return_seconds || 15),
+        pinned: Boolean(tvConfig.focus_pinned),
+        adminPinned: Boolean(tvConfig.focus_pinned),
+      };
+    }
+    if (localFocus.pcId && (localFocus.pinned || localFocus.until > Date.now() / 1000) && pcMap.has(localFocus.pcId)) {
+      return { pcId: localFocus.pcId, until: localFocus.pinned ? null : localFocus.until, totalSec: localFocus.totalSec, pinned: localFocus.pinned, adminPinned: false };
+    }
+    return null;
+  }
+
+  function clearLocalFocus() {
+    if (localFocus.timer) clearTimeout(localFocus.timer);
+    localFocus = { pcId: null, until: 0, totalSec: 15, pinned: false, timer: null };
+  }
+
+  function setLocalFocus(pcId, pinned = false) {
+    clearLocalFocus();
+    if (!pcId) {
+      renderGrid(true);
+      updateFocusCountdown();
+      return;
+    }
+    localFocus.pcId = pcId;
+    localFocus.pinned = Boolean(pinned);
+    if (pinned) {
+      // Fija permanente: no tiene temporizador ni se quita hasta que el usuario la desfije
+      localFocus.totalSec = 0;
+      localFocus.until = 0;
+      localFocus.timer = null;
+    } else {
+      const sec = Number(tvSession.focus_timeout_sec || 15);
+      localFocus.totalSec = sec;
+      localFocus.until = Date.now() / 1000 + sec;
+      localFocus.timer = setTimeout(() => {
+        clearLocalFocus();
+        renderGrid(true);
+        updateFocusCountdown();
+      }, sec * 1000);
+    }
+    renderGrid(true);
+    updateFocusCountdown();
+  }
+
+  function computeGrid(count) {
+    if (count <= 1) return [1, 1];
+    let bestCols = 1;
+    let bestRows = count;
+    let bestScore = Infinity;
+    const stageH = Math.max(1, window.innerHeight - 34);
+    for (let cols = 1; cols <= count; cols++) {
+      const rows = Math.ceil(count / cols);
+      const cellRatio = (window.innerWidth / cols) / Math.max(1, stageH / rows);
+      const dist = Math.abs(Math.log(cellRatio / (16 / 9)));
+      const emptyCells = cols * rows - count;
+      const score = dist + emptyCells * 0.22;
+      if (score < bestScore) {
+        bestScore = score;
+        bestCols = cols;
+        bestRows = rows;
+      }
+    }
+    return [bestCols, bestRows];
+  }
+
+  function getVisibleSlice() {
+    const allowed = getAllowedPcs();
+    const activeFocus = getActiveFocus();
+    if (activeFocus) {
+      return { items: [pcMap.get(activeFocus.pcId)], totalPages: 1, isFocus: true, all: allowed };
+    }
+    const perView = Number(tvSession.screens_per_view || 0);
+    if (perView <= 0 || allowed.length <= perView) {
+      currentPage = 0;
+      return { items: allowed, totalPages: 1, isFocus: false, all: allowed };
+    }
+    const totalPages = Math.max(1, Math.ceil(allowed.length / perView));
+    if (currentPage >= totalPages) currentPage = totalPages - 1;
+    if (currentPage < 0) currentPage = 0;
+    const start = currentPage * perView;
+    return {
+      items: allowed.slice(start, start + perView),
+      totalPages,
+      isFocus: false,
+      all: allowed,
+    };
+  }
+
+  function highlightSelectedTile() {
+    hintPillEl.classList.toggle("tv-pill-focused", !drawerOpen && topBarFocused);
+    const tiles = Array.from(gridEl.querySelectorAll(".tv-tile"));
+    if (!tiles.length) return;
+    if (selectedIdx >= tiles.length) selectedIdx = tiles.length - 1;
+    if (selectedIdx < 0) selectedIdx = 0;
+    tiles.forEach((t, i) => t.classList.toggle("tv-focused", !drawerOpen && !topBarFocused && i === selectedIdx));
+  }
+
+  function updateTileMetaInPlace(pc) {
+    const tile = gridEl.querySelector(`.tv-tile[data-pc-id="${CSS.escape(pc.pc_id)}"]`);
+    if (!tile) return false;
+    const dot = tile.querySelector(".dot");
+    if (dot) dot.className = `dot ${pc.online ? "dot-green" : "dot-red"}`;
+    const nameSpan = tile.querySelector(".tv-tile-name");
+    if (nameSpan) nameSpan.textContent = pc.name;
+    const pnlBox = tile.querySelector(".tv-pnl-box");
+    if (pnlBox) pnlBox.innerHTML = buildDualPnlHtml(pc.pnl);
+    return true;
+  }
+
+  function renderGrid(force = false) {
+    const { items: visible, totalPages, isFocus } = getVisibleSlice();
+    const effFit = tvSession.fit_mode || tvConfig.fit_mode || "contain";
+    gridEl.classList.toggle("fit-cover", effFit === "cover");
+
+    if (totalPages > 1 && !isFocus) {
+      pageBadgeEl.textContent = `${currentPage + 1} / ${totalPages}`;
+      pageBadgeEl.hidden = false;
+    } else {
+      pageBadgeEl.hidden = true;
+    }
+
+    if (visible.length === 0) {
+      lastRenderedKey = "";
+      gridEl.innerHTML = "";
+      emptyTitleEl.textContent = pcMap.size === 0 ? "Sin equipos registrados" : "Equipos ocultos";
+      emptyEl.hidden = false;
+      highlightSelectedTile();
+      return;
+    }
+    emptyEl.hidden = true;
+
+    const renderKey = `${visible.map((p) => p.pc_id).join(",")}|${tvSession.show_pnl}|${window.innerWidth}x${window.innerHeight}`;
+    if (!force && renderKey === lastRenderedKey) {
+      visible.forEach(updateTileMetaInPlace);
+      highlightSelectedTile();
+      return;
+    }
+    lastRenderedKey = renderKey;
+
+    const [cols, rows] = computeGrid(visible.length);
+    lastCols = cols;
+    gridEl.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+    gridEl.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
+
+    gridEl.innerHTML = "";
+    visible.forEach((pc, idx) => {
+      const tile = document.createElement("div");
+      tile.className = "tv-tile";
+      tile.dataset.pcId = pc.pc_id;
+
+      const img = document.createElement("img");
+      img.dataset.pcId = pc.pc_id;
+      img.alt = pc.name;
+      if (pc.frame) {
+        img.src = frameDataUrl(pc.frame, pc.frame_format);
+      } else {
+        img.style.display = "none";
+      }
+      tile.appendChild(img);
+
+      const ph = document.createElement("div");
+      ph.className = "tv-tile-ph";
+      ph.textContent = pc.online ? "Esperando imagen…" : "Sin conexión";
+      ph.hidden = Boolean(pc.frame);
+      tile.appendChild(ph);
+
+      const bar = document.createElement("div");
+      bar.className = "tv-tile-bar";
+
+      const nameWrap = document.createElement("div");
+      nameWrap.className = "tv-tile-name-wrap";
+      const dot = document.createElement("span");
+      dot.className = `dot ${pc.online ? "dot-green" : "dot-red"}`;
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "tv-tile-name";
+      nameSpan.textContent = pc.name;
+      nameWrap.append(dot, nameSpan);
+      bar.appendChild(nameWrap);
+
+      const pnlBox = document.createElement("div");
+      pnlBox.className = "tv-pnl-box";
+      pnlBox.innerHTML = buildDualPnlHtml(pc.pnl);
+      bar.appendChild(pnlBox);
+
+      tile.appendChild(bar);
+      tile.addEventListener("click", () => {
+        topBarFocused = false;
+        selectedIdx = idx;
+        if (localFocus.pcId === pc.pc_id) {
+          if (!localFocus.pinned) setLocalFocus(pc.pc_id, true);
+          else clearLocalFocus(), renderGrid(true), updateFocusCountdown();
+        } else {
+          setLocalFocus(pc.pc_id, false);
+        }
+      });
+
+      gridEl.appendChild(tile);
+    });
+
+    highlightSelectedTile();
+  }
+
+  function updateFocusCountdown() {
+    if (countdownTimer) {
+      clearInterval(countdownTimer);
+      countdownTimer = null;
+    }
+    const active = getActiveFocus();
+    if (!active) {
+      focusBar.hidden = true;
+      focusBadge.hidden = true;
+      return;
+    }
+    const pc = pcMap.get(active.pcId);
+    if (active.pinned) {
+      focusName.textContent = `${pc ? pc.name : active.pcId} · FIJA (Prioridad)`;
+      focusTimer.textContent = active.adminPinned ? "Fijada por Admin" : "OK / Atrás: Desfijar";
+      focusProgress.style.transform = "scaleX(1)";
+      focusBar.hidden = false;
+      focusBadge.hidden = false;
+      return;
+    }
+    if (!active.until) {
+      focusBar.hidden = true;
+      focusBadge.hidden = true;
+      return;
+    }
+    const total = Math.max(1, Number(active.totalSec || 15));
+    focusName.textContent = `${pc ? pc.name : active.pcId} · OK: Fijar`;
+    focusBar.hidden = false;
+    focusBadge.hidden = false;
+
+    const tick = () => {
+      const rem = Math.max(0, Number(active.until) - Date.now() / 1000);
+      const mins = Math.floor(rem / 60);
+      const secs = Math.ceil(rem % 60);
+      focusTimer.textContent = mins > 0 ? `${mins}m ${String(secs % 60).padStart(2, "0")}s` : `${Math.ceil(rem)} s`;
+      focusProgress.style.transform = `scaleX(${Math.max(0, Math.min(1, rem / total))})`;
+      if (rem <= 0 && countdownTimer) {
+        clearInterval(countdownTimer);
+        countdownTimer = null;
+      }
+    };
+    tick();
+    countdownTimer = setInterval(tick, 250);
+  }
+
+  function updateFrameInPlace(pcId, b64, fmt) {
+    const pc = pcMap.get(pcId);
+    if (pc) {
+      pc.frame = b64;
+      pc.frame_format = fmt;
+      pc.online = true;
+    }
+    const img = gridEl.querySelector(`img[data-pc-id="${CSS.escape(pcId)}"]`);
+    if (img) {
+      img.src = frameDataUrl(b64, fmt);
+      img.style.display = "block";
+      const ph = img.parentElement.querySelector(".tv-tile-ph");
+      if (ph) ph.hidden = true;
+    }
+  }
+
+  // ---------- PANEL IZQUIERDO DE AJUSTES ----------
+  function syncDrawerUI() {
+    const pv = Number(tvSession.screens_per_view || 0);
+    document.getElementById("tv-val-perview").textContent = pv === 0 ? "Auto" : `${pv}`;
+    document.getElementById("tv-val-fit").textContent = tvSession.fit_mode === "cover" ? "Llenar" : "Ajustar";
+    document.getElementById("tv-val-pnl").textContent = tvSession.show_pnl === false ? "Oculta" : "Visible";
+    document.getElementById("tv-val-timeout").textContent = formatDurationLabel(tvSession.focus_timeout_sec || 15);
+    document.getElementById("tv-val-net").textContent = window.location.host || `:${tvSession.port}`;
+    drawerItems.forEach((btn, i) => btn.classList.toggle("focused", drawerOpen && i === drawerIdx));
+  }
+
+  function openDrawer() {
+    drawerOpen = true;
+    topBarFocused = false;
+    drawerIdx = 0;
+    drawerEl.classList.add("open");
+    drawerBackdrop.classList.add("open");
+    drawerEl.setAttribute("aria-hidden", "false");
+    syncDrawerUI();
+    highlightSelectedTile();
+  }
+
+  function closeDrawer() {
+    drawerOpen = false;
+    drawerEl.classList.remove("open");
+    drawerBackdrop.classList.remove("open");
+    drawerEl.setAttribute("aria-hidden", "true");
+    drawerCodeInput.blur();
+    highlightSelectedTile();
+  }
+
+  window.__thalixToggleTvDrawer = () => {
+    if (drawerOpen) closeDrawer();
+    else openDrawer();
+  };
+
+  async function savePreferences(patch) {
+    Object.assign(tvSession, patch);
+    syncDrawerUI();
+    renderGrid(true);
+    try {
+      await fetch("/api/tv/preferences", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+    } catch {}
+  }
+
+  async function loadTvSession() {
+    try {
+      const res = await fetch("/api/tv/session");
+      if (!res.ok) return;
+      const d = await res.json();
+      tvSession = Object.assign(tvSession, d);
+      syncDrawerUI();
+      renderGrid(true);
+    } catch {}
+  }
+
+  function activateDrawerItem(idx) {
+    if (idx === 0) {
+      const cur = Number(tvSession.screens_per_view || 0);
+      const pos = PER_VIEW_OPTIONS.indexOf(cur);
+      const next = PER_VIEW_OPTIONS[(pos + 1) % PER_VIEW_OPTIONS.length];
+      currentPage = 0;
+      selectedIdx = 0;
+      savePreferences({ screens_per_view: next });
+    } else if (idx === 1) {
+      const nextFit = tvSession.fit_mode === "cover" ? "contain" : "cover";
+      savePreferences({ fit_mode: nextFit });
+    } else if (idx === 2) {
+      savePreferences({ show_pnl: tvSession.show_pnl === false });
+    } else if (idx === 3) {
+      const cur = Number(tvSession.focus_timeout_sec || 15);
+      const pos = TIMEOUT_OPTIONS.indexOf(cur);
+      const next = TIMEOUT_OPTIONS[(pos + 1) % TIMEOUT_OPTIONS.length];
+      savePreferences({ focus_timeout_sec: next });
+    } else if (idx === 4) {
+      if (window.ThalixAndroidTV && typeof window.ThalixAndroidTV.openNetworkSetup === "function") {
+        window.ThalixAndroidTV.openNetworkSetup();
+      } else {
+        drawerMsg.style.color = "#d4d4d8";
+        drawerMsg.textContent = `Conectado a ${window.location.host}`;
+      }
+    } else if (idx === 5) {
+      fetch("/api/tv/logout", { method: "POST" }).finally(() => {
+        window.location.href = "/tv";
+      });
+    }
+  }
+
+  drawerItems.forEach((btn, i) => {
+    btn.addEventListener("click", () => {
+      drawerIdx = i;
+      activateDrawerItem(i);
+    });
+  });
+
+  hintPillEl.addEventListener("click", () => {
+    if (drawerOpen) closeDrawer();
+    else openDrawer();
+  });
+  drawerBackdrop.addEventListener("click", closeDrawer);
+
+  drawerCodeInput.addEventListener("input", () => {
+    const clean = drawerCodeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
+    drawerCodeInput.value = clean.length > 4 ? `${clean.slice(0, 4)}-${clean.slice(4)}` : clean;
+  });
+
+  async function applyDrawerKey() {
+    const code = drawerCodeInput.value.trim().toUpperCase();
+    if (!code) { drawerMsg.textContent = "Ingresa una clave."; return; }
+    drawerMsg.style.color = "#d4d4d8";
+    drawerMsg.textContent = "Validando…";
+    try {
+      const res = await fetch("/api/tv/pair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code, name: tvSession.name || "TV" }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        drawerMsg.style.color = "#fca5a5";
+        drawerMsg.textContent = d.detail || "Clave inválida.";
+        return;
+      }
+      window.location.reload();
+    } catch {
+      drawerMsg.style.color = "#fca5a5";
+      drawerMsg.textContent = "Sin conexión.";
+    }
+  }
+  drawerCodeApply.addEventListener("click", applyDrawerKey);
+  drawerCodeInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      applyDrawerKey();
+    }
+  });
+
+  // ---------- CONTROL REMOTO (D-PAD SIN APERTURAS ACCIDENTALES) ----------
+  document.addEventListener("keydown", (e) => {
+    const inInput = document.activeElement && document.activeElement.tagName === "INPUT";
+    if (inInput && !["Escape", "ArrowRight"].includes(e.key)) return;
+
+    if (e.key === "0" || e.key === "ContextMenu" || e.key === "F2") {
+      e.preventDefault();
+      window.__thalixToggleTvDrawer();
+      return;
+    }
+
+    if (e.key === "Escape" || e.key === "Backspace") {
+      e.preventDefault();
+      if (drawerOpen) { closeDrawer(); return; }
+      if (topBarFocused) { topBarFocused = false; highlightSelectedTile(); return; }
+      if (localFocus.pcId) { clearLocalFocus(); renderGrid(true); updateFocusCountdown(); }
+      return;
+    }
+
+    if (drawerOpen) {
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        closeDrawer();
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        drawerIdx = (drawerIdx + 1) % drawerItems.length;
+        syncDrawerUI();
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        drawerIdx = (drawerIdx - 1 + drawerItems.length) % drawerItems.length;
+        syncDrawerUI();
+      } else if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        activateDrawerItem(drawerIdx);
+      }
+      return;
+    }
+
+    if (topBarFocused) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        topBarFocused = false;
+        highlightSelectedTile();
+      } else if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        openDrawer();
+      }
+      return;
+    }
+
+    const { items: pageItems, totalPages, all } = getVisibleSlice();
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      if (localFocus.pcId && all.length > 1) {
+        const curPos = all.findIndex((p) => p.pc_id === localFocus.pcId);
+        const prevPc = all[(curPos - 1 + all.length) % all.length];
+        if (prevPc) setLocalFocus(prevPc.pc_id, localFocus.pinned);
+        return;
+      }
+      if (selectedIdx > 0) {
+        selectedIdx--;
+        highlightSelectedTile();
+      } else if (currentPage > 0) {
+        currentPage--;
+        selectedIdx = Math.max(0, Number(tvSession.screens_per_view || 1) - 1);
+        renderGrid(true);
+      }
+      return;
+    }
+
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      if (localFocus.pcId && all.length > 1) {
+        const curPos = all.findIndex((p) => p.pc_id === localFocus.pcId);
+        const nextPc = all[(curPos + 1) % all.length];
+        if (nextPc) setLocalFocus(nextPc.pc_id, localFocus.pinned);
+        return;
+      }
+      if (selectedIdx < pageItems.length - 1) {
+        selectedIdx++;
+        highlightSelectedTile();
+      } else if (currentPage < totalPages - 1) {
+        currentPage++;
+        selectedIdx = 0;
+        renderGrid(true);
+      }
+      return;
+    }
+
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (localFocus.pcId && all.length > 1) {
+        const curPos = all.findIndex((p) => p.pc_id === localFocus.pcId);
+        const nextPc = all[(curPos + 1) % all.length];
+        if (nextPc) setLocalFocus(nextPc.pc_id, localFocus.pinned);
+        return;
+      }
+      if (selectedIdx + lastCols < pageItems.length) {
+        selectedIdx += lastCols;
+        highlightSelectedTile();
+      } else if (currentPage < totalPages - 1) {
+        currentPage++;
+        selectedIdx = 0;
+        renderGrid(true);
+      }
+      return;
+    }
+
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (localFocus.pcId) {
+        topBarFocused = true;
+        highlightSelectedTile();
+        return;
+      }
+      if (selectedIdx - lastCols >= 0) {
+        selectedIdx -= lastCols;
+        highlightSelectedTile();
+      } else if (currentPage > 0) {
+        currentPage--;
+        selectedIdx = 0;
+        renderGrid(true);
+      } else {
+        topBarFocused = true;
+        highlightSelectedTile();
+      }
+      return;
+    }
+
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      const target = pageItems[selectedIdx];
+      if (!target) return;
+      if (localFocus.pcId === target.pc_id) {
+        if (!localFocus.pinned) {
+          setLocalFocus(target.pc_id, true);
+        } else {
+          clearLocalFocus();
+          renderGrid(true);
+          updateFocusCountdown();
+        }
+      } else {
+        setLocalFocus(target.pc_id, false);
+      }
+    }
+  });
+
+  // ---------- WEBSOCKET SOLO LECTURA ----------
+  function connect() {
+    if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    ws = new WebSocket(`${proto}//${window.location.host}/ws/tv`);
+
+    ws.addEventListener("open", () => {
+      connIndicator.hidden = true;
+      pingTimer = setInterval(() => {
+        if (ws && ws.readyState === WebSocket.OPEN) ws.send("ping");
+      }, 15000);
+    });
+
+    ws.addEventListener("message", (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg.type === "init") {
+        pcMap.clear();
+        (msg.pcs || []).forEach((p) => pcMap.set(p.pc_id, p));
+        if (msg.tv_config) tvConfig = Object.assign(tvConfig, msg.tv_config);
+        renderGrid(true);
+        updateFocusCountdown();
+      } else if (msg.type === "pc_status" && msg.pc) {
+        const prev = pcMap.get(msg.pc.pc_id);
+        const merged = Object.assign({}, prev || {}, msg.pc);
+        if (!msg.pc.frame && prev && prev.frame) {
+          merged.frame = prev.frame;
+          merged.frame_format = prev.frame_format;
+        }
+        pcMap.set(msg.pc.pc_id, merged);
+        renderGrid(false);
+      } else if (msg.type === "pc_removed" && msg.pc_id) {
+        pcMap.delete(msg.pc_id);
+        if (msg.tv_config) tvConfig = Object.assign(tvConfig, msg.tv_config);
+        renderGrid(true);
+        updateFocusCountdown();
+      } else if (msg.type === "tv_config" && msg.tv_config) {
+        tvConfig = Object.assign(tvConfig, msg.tv_config);
+        renderGrid(true);
+        updateFocusCountdown();
+      } else if (msg.type === "tv_session_sync") {
+        loadTvSession();
+      } else if (msg.type === "frame" && msg.pc_id && msg.data) {
+        updateFrameInPlace(msg.pc_id, msg.data, msg.format || "jpeg");
+      }
+    });
+
+    ws.addEventListener("close", (ev) => {
+      if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+      if (ev.code === 4403) {
+        window.location.reload();
+        return;
+      }
+      connIndicator.hidden = false;
+      reconnectTimer = setTimeout(connect, 2000);
+    });
+
+    ws.addEventListener("error", () => {
+      connIndicator.hidden = false;
+    });
+  }
+
+  window.addEventListener("resize", () => renderGrid(true));
+  loadTvSession();
+  connect();
+})();

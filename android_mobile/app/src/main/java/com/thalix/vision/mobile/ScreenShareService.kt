@@ -1,0 +1,417 @@
+package com.thalix.vision.mobile
+
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.util.Base64
+import android.util.DisplayMetrics
+import android.view.Display
+import android.view.WindowManager
+import androidx.core.app.NotificationCompat
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.TimeUnit
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+class ScreenShareService : Service() {
+
+    companion object {
+        const val ACTION_START = "com.thalix.vision.mobile.START_SHARE"
+        const val ACTION_STOP = "com.thalix.vision.mobile.STOP_SHARE"
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_RESULT_DATA = "result_data"
+        const val EXTRA_SERVER_IP = "server_ip"
+        const val EXTRA_SERVER_PORT = "server_port"
+        const val EXTRA_PC_ID = "pc_id"
+        const val EXTRA_PC_NAME = "pc_name"
+        const val EXTRA_DEVICE_TOKEN = "device_token"
+
+        private const val CHANNEL_ID = "thalix_screen_share"
+        private const val NOTIF_ID = 4091
+        private const val TARGET_FRAME_MS = 66L // ~15 FPS fluidos
+        private const val MAX_WS_QUEUE_BYTES = 160_000L
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        @Volatile
+        var currentStatus: String = "idle"
+            private set
+
+        @Volatile
+        var onStatusChanged: ((String, Boolean) -> Unit)? = null
+    }
+
+    private var mediaProjection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
+    private var captureThread: HandlerThread? = null
+    private var captureHandler: Handler? = null
+    private var displayManager: DisplayManager? = null
+    private var displayListener: DisplayManager.DisplayListener? = null
+
+    private var wsClient: OkHttpClient? = null
+    private var webSocket: WebSocket? = null
+    private var lastFrameAt: Long = 0L
+    private var captureWidth: Int = 540
+    private var captureHeight: Int = 960
+    private var captureDpi: Int = 320
+
+    private var serverIp: String = ""
+    private var serverPort: Int = 8080
+    private var pcId: String = ""
+    private var pcName: String = "Celular"
+    private var deviceToken: String = ""
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent == null || intent.action == ACTION_STOP) {
+            stopSharing()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        if (intent.action == ACTION_START) {
+            val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+            @Suppress("DEPRECATION")
+            val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+            } else {
+                intent.getParcelableExtra(EXTRA_RESULT_DATA)
+            }
+            if (resultCode != Activity.RESULT_OK || resultData == null) {
+                notifyState("idle", false)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+
+            serverIp = intent.getStringExtra(EXTRA_SERVER_IP).orEmpty()
+            serverPort = intent.getIntExtra(EXTRA_SERVER_PORT, 8080)
+            pcId = intent.getStringExtra(EXTRA_PC_ID).orEmpty()
+            pcName = intent.getStringExtra(EXTRA_PC_NAME).orEmpty().ifBlank { "Celular" }
+            deviceToken = intent.getStringExtra(EXTRA_DEVICE_TOKEN).orEmpty()
+
+            startAsForeground()
+            startProjectionAndStream(resultCode, resultData)
+        }
+
+        return START_NOT_STICKY
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (isRunning) {
+            captureHandler?.post { checkAndResizeDisplay() }
+        }
+    }
+
+    private fun startAsForeground() {
+        createNotificationChannel()
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPending = PendingIntent.getActivity(
+            this, 0, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stopIntent = Intent(this, ScreenShareService::class.java).apply {
+            action = ACTION_STOP
+        }
+        val stopPending = PendingIntent.getService(
+            this, 1, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notif: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Thalix Vision")
+            .setContentText("Compartiendo pantalla en segundo plano")
+            .setSmallIcon(R.drawable.ic_launcher)
+            .setOngoing(true)
+            .setContentIntent(openPending)
+            .addAction(0, "Detener", stopPending)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val ch = NotificationChannel(
+                CHANNEL_ID,
+                "Thalix Vision Pantalla",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            nm.createNotificationChannel(ch)
+        }
+    }
+
+    private fun computeCaptureSize(): Triple<Int, Int, Int> {
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val srcW: Int
+        val srcH: Int
+        val dpi: Int
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = wm.currentWindowMetrics.bounds
+            srcW = max(1, bounds.width())
+            srcH = max(1, bounds.height())
+            dpi = resources.displayMetrics.densityDpi
+        } else {
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(dm)
+            srcW = max(1, dm.widthPixels)
+            srcH = max(1, dm.heightPixels)
+            dpi = dm.densityDpi
+        }
+        // En horizontal aprovechamos hasta 960px de ancho para llenar 16:9 en TV; en vertical 960px de alto.
+        val maxSide = 960f
+        val scale = minOf(1.0f, maxSide / max(srcW, srcH).toFloat())
+        val w = max(2, (srcW * scale).roundToInt() and 0xFFFE)
+        val h = max(2, (srcH * scale).roundToInt() and 0xFFFE)
+        return Triple(w, h, dpi)
+    }
+
+    private fun createImageReaderForSize(w: Int, h: Int): ImageReader {
+        val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+        reader.setOnImageAvailableListener({ r ->
+            val img = try { r.acquireLatestImage() } catch (_: Exception) { null } ?: return@setOnImageAvailableListener
+            try {
+                val now = System.currentTimeMillis()
+                if (now - lastFrameAt < TARGET_FRAME_MS) return@setOnImageAvailableListener
+                val ws = webSocket ?: return@setOnImageAvailableListener
+                if (ws.queueSize() > MAX_WS_QUEUE_BYTES) return@setOnImageAvailableListener
+                lastFrameAt = now
+
+                val plane = img.planes[0]
+                val buffer = plane.buffer
+                val pixelStride = plane.pixelStride
+                val rowStride = plane.rowStride
+                val rowPadding = rowStride - pixelStride * w
+                val bmpWidth = w + rowPadding / pixelStride
+                val rawBmp = Bitmap.createBitmap(bmpWidth, h, Bitmap.Config.ARGB_8888)
+                rawBmp.copyPixelsFromBuffer(buffer)
+                val cropped = if (bmpWidth != w) {
+                    Bitmap.createBitmap(rawBmp, 0, 0, w, h).also { rawBmp.recycle() }
+                } else {
+                    rawBmp
+                }
+                val baos = ByteArrayOutputStream(32 * 1024)
+                cropped.compress(Bitmap.CompressFormat.JPEG, 64, baos)
+                cropped.recycle()
+                val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                val frameJson = JSONObject().apply {
+                    put("type", "frame")
+                    put("format", "jpeg")
+                    put("data", b64)
+                }.toString()
+                ws.send(frameJson)
+            } catch (_: Exception) {
+            } finally {
+                try { img.close() } catch (_: Exception) {}
+            }
+        }, captureHandler)
+        return reader
+    }
+
+    private fun checkAndResizeDisplay() {
+        if (!isRunning || virtualDisplay == null) return
+        val (newW, newH, newDpi) = computeCaptureSize()
+        if (newW == captureWidth && newH == captureHeight) return
+
+        captureWidth = newW
+        captureHeight = newH
+        captureDpi = newDpi
+
+        val oldReader = imageReader
+        val newReader = createImageReaderForSize(newW, newH)
+        imageReader = newReader
+        try {
+            virtualDisplay?.resize(newW, newH, newDpi)
+            virtualDisplay?.setSurface(newReader.surface)
+        } catch (_: Exception) {
+        }
+        try { oldReader?.close() } catch (_: Exception) {}
+    }
+
+    private fun startProjectionAndStream(resultCode: Int, resultData: Intent) {
+        stopSharing()
+        isRunning = true
+        notifyState("connecting", true)
+
+        val (w, h, dpi) = computeCaptureSize()
+        captureWidth = w
+        captureHeight = h
+        captureDpi = dpi
+
+        val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        mediaProjection = mgr.getMediaProjection(resultCode, resultData)
+        if (mediaProjection == null) {
+            stopSharing()
+            stopSelf()
+            return
+        }
+
+        captureThread = HandlerThread("ThalixScreenCapture").also { it.start() }
+        captureHandler = Handler(captureThread!!.looper)
+
+        mediaProjection?.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() {
+                stopSharing()
+                stopSelf()
+            }
+        }, captureHandler)
+
+        imageReader = createImageReaderForSize(captureWidth, captureHeight)
+        virtualDisplay = mediaProjection?.createVirtualDisplay(
+            "ThalixVisionMobile",
+            captureWidth,
+            captureHeight,
+            captureDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            imageReader!!.surface,
+            null,
+            captureHandler
+        )
+
+        displayManager = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        displayListener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) {}
+            override fun onDisplayRemoved(displayId: Int) {}
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId == Display.DEFAULT_DISPLAY && isRunning) {
+                    captureHandler?.post { checkAndResizeDisplay() }
+                }
+            }
+        }
+        displayManager?.registerDisplayListener(displayListener, captureHandler)
+
+        connectWebSocket()
+    }
+
+    private fun connectWebSocket() {
+        if (!isRunning || serverIp.isBlank()) return
+        val client = OkHttpClient.Builder()
+            .pingInterval(15, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .build()
+        wsClient = client
+        val req = Request.Builder().url("ws://$serverIp:$serverPort/ws/agent").build()
+        webSocket = client.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                val savedTok = getSharedPreferences("thalix_mobile_prefs", MODE_PRIVATE)
+                    .getString("device_token_$pcId", "")
+                    .orEmpty()
+                val tok = deviceToken.ifBlank { savedTok }
+                val reg = JSONObject().apply {
+                    put("type", "register")
+                    put("pc_id", pcId)
+                    put("device_type", "mobile")
+                    put("name", pcName)
+                    put("hostname", pcName)
+                    put("resolution", "${captureWidth}x${captureHeight}")
+                    put("device_token", tok)
+                }
+                webSocket.send(reg.toString())
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                try {
+                    val obj = JSONObject(text)
+                    if (obj.optString("type") == "agent_status") {
+                        val st = obj.optString("status", "pending")
+                        val newTok = obj.optString("device_token", "")
+                        if (newTok.isNotBlank()) {
+                            deviceToken = newTok
+                            getSharedPreferences("thalix_mobile_prefs", MODE_PRIVATE)
+                                .edit().putString("device_token_$pcId", newTok).apply()
+                        }
+                        notifyState(st, true)
+                        if (st == "rejected") {
+                            stopSharing()
+                            stopSelf()
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                this@ScreenShareService.webSocket = null
+                if (isRunning) {
+                    notifyState("reconnecting", true)
+                    captureHandler?.postDelayed({ if (isRunning) connectWebSocket() }, 2500L)
+                }
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                this@ScreenShareService.webSocket = null
+                if (isRunning && code != 4403) {
+                    notifyState("reconnecting", true)
+                    captureHandler?.postDelayed({ if (isRunning) connectWebSocket() }, 2500L)
+                }
+            }
+        })
+    }
+
+    private fun notifyState(status: String, running: Boolean) {
+        currentStatus = status
+        onStatusChanged?.invoke(status, running)
+    }
+
+    private fun stopSharing() {
+        isRunning = false
+        try {
+            displayListener?.let { displayManager?.unregisterDisplayListener(it) }
+        } catch (_: Exception) {}
+        displayListener = null
+        displayManager = null
+        try { webSocket?.close(1000, "stopped") } catch (_: Exception) {}
+        webSocket = null
+        try { wsClient?.dispatcher?.executorService?.shutdown() } catch (_: Exception) {}
+        wsClient = null
+        try { virtualDisplay?.release() } catch (_: Exception) {}
+        virtualDisplay = null
+        try { imageReader?.close() } catch (_: Exception) {}
+        imageReader = null
+        try { mediaProjection?.stop() } catch (_: Exception) {}
+        mediaProjection = null
+        try { captureThread?.quitSafely() } catch (_: Exception) {}
+        captureThread = null
+        captureHandler = null
+        notifyState("idle", false)
+    }
+
+    override fun onDestroy() {
+        stopSharing()
+        super.onDestroy()
+    }
+}

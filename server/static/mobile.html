@@ -1,0 +1,666 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Thalix Vision — Móvil</title>
+  <link rel="icon" type="image/png" href="/static/thalix-logo.png" />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #f5f5f7;
+      --card: #ffffff;
+      --dark: #111111;
+      --text: #09090b;
+      --muted: #71717a;
+      --border: #e4e4e7;
+      --danger: #b91c1c;
+      --ok: #15803d;
+    }
+    html, body {
+      width: 100%;
+      min-height: 100dvh;
+      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
+    }
+    [hidden] { display: none !important; }
+
+    /* ---- LOGIN WEB FALLBACK ---- */
+    .mob-login-wrap {
+      min-height: 100dvh;
+      background:
+        radial-gradient(circle at 20% 20%, rgba(255, 255, 255, 0.08), transparent 45%),
+        linear-gradient(155deg, #060608 0%, #111115 60%, #070709 100%);
+      color: #ffffff;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 18px;
+      padding: max(20px, env(safe-area-inset-top)) 18px max(24px, env(safe-area-inset-bottom));
+    }
+    .mob-login-brand { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+    .mob-login-brand img { width: 62px; height: 62px; object-fit: contain; }
+    .mob-login-brand h1 { font-size: 1.42rem; font-weight: 800; letter-spacing: -0.03em; }
+    .mob-login-card {
+      width: min(400px, 100%);
+      background: rgba(18, 18, 22, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 24px;
+      padding: 22px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .mob-login-title { font-size: 1.24rem; font-weight: 800; }
+    .mob-input-dark {
+      width: 100%; padding: 12px 14px; border-radius: 14px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.06); color: #ffffff; font-size: 0.94rem; outline: none;
+    }
+    .mob-input-dark:focus { border-color: #ffffff; }
+    .mob-check-dark { display: flex; align-items: center; gap: 9px; font-size: 0.85rem; color: #d4d4d8; cursor: pointer; }
+    .mob-check-dark input { width: 17px; height: 17px; accent-color: #ffffff; }
+    .mob-btn-white {
+      width: 100%; padding: 13px; border: 0; border-radius: 999px;
+      background: #ffffff; color: #111111; font-weight: 800; font-size: 0.95rem; cursor: pointer;
+    }
+    .mob-btn-ghost-dark {
+      width: 100%; padding: 10px 12px; border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.05);
+      color: #e4e4e7; font-size: 0.82rem; font-weight: 700; cursor: pointer;
+    }
+    .mob-err-txt { font-size: 0.82rem; color: #fca5a5; text-align: center; min-height: 16px; }
+
+    /* ---- SHELL APP MODERNA (ESTILO PLANTILLA EN NEGRO/BLANCO) ---- */
+    .mob-shell {
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg);
+      padding-bottom: calc(74px + env(safe-area-inset-bottom));
+    }
+    .mob-main {
+      width: min(720px, 100%);
+      margin: 0 auto;
+      padding: max(14px, env(safe-area-inset-top)) 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    /* Saludo superior con avatar */
+    .mob-greet-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-top: 2px;
+    }
+    .mob-greet-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .mob-brand-sq {
+      width: 38px; height: 38px; border-radius: 12px; background: #111111;
+      display: flex; align-items: center; justify-content: center; padding: 6px; flex-shrink: 0;
+    }
+    .mob-brand-sq img { width: 100%; height: 100%; object-fit: contain; }
+    .mob-greet-sub { font-size: 0.74rem; font-weight: 600; color: var(--muted); }
+    .mob-greet-title { font-size: 1.18rem; font-weight: 800; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mob-greet-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+    .mob-avatar-btn {
+      width: 38px; height: 38px; border-radius: 50%; border: 0;
+      background: #111111; color: #ffffff; font-weight: 800; font-size: 0.92rem;
+      display: flex; align-items: center; justify-content: center; cursor: pointer;
+    }
+
+    .mob-pill {
+      display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px;
+      font-size: 0.72rem; font-weight: 700; background: #111111; color: #ffffff; white-space: nowrap;
+    }
+    .mob-pill.idle { background: #e4e4e7; color: #27272a; }
+    .mob-pill.live { background: #111111; color: #ffffff; }
+    .mob-pill.pend { background: #fef3c7; color: #92400e; }
+    .mob-pill.err { background: #fee2e2; color: var(--danger); }
+
+    /* Buscador píldora */
+    .mob-search-pill {
+      display: flex; align-items: center; gap: 9px;
+      background: #ffffff; border: 1px solid var(--border); border-radius: 999px;
+      padding: 10px 15px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.03);
+    }
+    .mob-search-pill svg { width: 17px; height: 17px; stroke: var(--muted); fill: none; stroke-width: 2; flex-shrink: 0; }
+    .mob-search-pill input {
+      border: 0; background: transparent; width: 100%; font-size: 0.9rem; color: var(--text); outline: none;
+    }
+
+    /* Tarjeta destacada oscura */
+    .mob-hero-dark {
+      background: linear-gradient(135deg, #0d0d10 0%, #24242b 100%);
+      color: #ffffff;
+      border-radius: 22px;
+      padding: 18px;
+      box-shadow: 0 14px 30px rgba(0, 0, 0, 0.16);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .mob-hero-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .mob-hero-kicker { font-size: 0.72rem; font-weight: 700; color: #a1a1aa; text-transform: uppercase; letter-spacing: 0.05em; }
+    .mob-hero-title { font-size: 1.2rem; font-weight: 800; letter-spacing: -0.02em; }
+    .mob-hero-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+    .mob-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .mob-sec-title { font-size: 1rem; font-weight: 800; letter-spacing: -0.01em; }
+
+    /* Cuadrícula 2 columnas pantallas */
+    .mob-grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .mob-screen-card {
+      background: #ffffff; border: 1px solid var(--border); border-radius: 18px;
+      padding: 10px; display: flex; flex-direction: column; gap: 8px;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.03);
+    }
+    .mob-screen-thumb {
+      width: 100%; aspect-ratio: 16 / 10; background: #09090b; border-radius: 12px;
+      overflow: hidden; position: relative; cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .mob-screen-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .mob-screen-badge {
+      position: absolute; top: 6px; right: 6px;
+      background: rgba(17, 17, 17, 0.82); color: #ffffff;
+      font-size: 0.64rem; font-weight: 800; padding: 3px 7px; border-radius: 999px;
+    }
+    .mob-screen-name { font-size: 0.86rem; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mob-screen-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .mob-mini-circle {
+      width: 30px; height: 30px; border-radius: 50%; border: 0; background: #111111; color: #ffffff;
+      font-size: 0.72rem; font-weight: 800; cursor: pointer; flex-shrink: 0;
+    }
+    .mob-mini-circle.outline { background: #f4f4f5; color: #111111; border: 1px solid var(--border); }
+
+    /* Tarjetas y formularios */
+    .mob-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 20px;
+      padding: 16px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.03);
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .mob-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .mob-card-title { font-size: 0.96rem; font-weight: 800; }
+    .mob-lbl { display: block; font-size: 0.7rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 5px; }
+    .mob-input {
+      width: 100%; padding: 11px 13px; border-radius: 12px; border: 1px solid var(--border);
+      background: #fafafa; color: var(--text); font-size: 0.9rem; outline: none;
+    }
+    .mob-input:focus { border-color: #111111; background: #ffffff; }
+    .mob-btn {
+      width: 100%; padding: 12px 15px; border: 0; border-radius: 999px;
+      background: #111111; color: #ffffff; font-size: 0.88rem; font-weight: 800; cursor: pointer;
+    }
+    .mob-btn-light {
+      padding: 10px 16px; border: 0; border-radius: 999px;
+      background: #ffffff; color: #111111; font-size: 0.86rem; font-weight: 800; cursor: pointer;
+    }
+    .mob-btn-outline {
+      width: 100%; padding: 11px 14px; border-radius: 999px; border: 1px solid var(--border);
+      background: #ffffff; color: var(--text); font-size: 0.85rem; font-weight: 700; cursor: pointer;
+    }
+    .mob-btn-danger {
+      width: 100%; padding: 12px 14px; border-radius: 999px; border: 1px solid #fecaca;
+      background: #fef2f2; color: var(--danger); font-size: 0.88rem; font-weight: 800; cursor: pointer;
+    }
+    .mob-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .mob-row-ip { display: grid; grid-template-columns: 1fr 96px; gap: 10px; }
+    .mob-note { font-size: 0.78rem; color: #a1a1aa; min-height: 15px; }
+
+    /* Filtros horizontales tipo píldora */
+    .mob-filter-pills { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 2px; }
+    .mob-filter-pill {
+      border: 1px solid var(--border); background: #ffffff; color: #3f3f46;
+      border-radius: 999px; padding: 7px 14px; font-size: 0.8rem; font-weight: 700;
+      white-space: nowrap; cursor: pointer;
+    }
+    .mob-filter-pill.active { background: #111111; color: #ffffff; border-color: #111111; }
+
+    /* Lista horizontal limpia */
+    .mob-list { display: flex; flex-direction: column; gap: 10px; }
+    .mob-item-row {
+      background: #ffffff; border: 1px solid var(--border); border-radius: 16px;
+      padding: 12px 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .mob-item-meta { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    .mob-item-title { font-size: 0.9rem; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mob-item-sub { font-size: 0.74rem; color: var(--muted); }
+    .mob-select { padding: 7px 10px; border-radius: 999px; border: 1px solid var(--border); background: #fafafa; font-size: 0.8rem; font-weight: 700; }
+
+    /* PnL */
+    .pnl-box { display: flex; flex-direction: column; gap: 8px; }
+    .pnl-strip { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .pnl-tag { font-size: 0.72rem; font-weight: 800; color: #3f3f46; text-transform: uppercase; }
+    .pnl-spark { width: 64px; height: 18px; display: block; }
+    .pnl-neutral-line { width: 38px; height: 2px; background: #a1a1aa; border-radius: 2px; display: inline-block; }
+    .pnl-val { font-size: 0.78rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .pnl-val.pos { color: var(--ok); }
+    .pnl-val.neg { color: var(--danger); }
+    .pnl-val.neu { color: var(--muted); }
+
+    /* Clave TV banner */
+    .mob-key-code { font-size: 1.5rem; font-weight: 900; letter-spacing: 0.14em; font-variant-numeric: tabular-nums; }
+    .mob-check { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 0.88rem; font-weight: 700; cursor: pointer; }
+    .mob-check input { width: 18px; height: 18px; accent-color: #111111; }
+
+    /* Perfil con encabezado curvo oscuro (Pantalla 10) */
+    .mob-profile-curve {
+      background: #111111;
+      color: #ffffff;
+      margin: calc(-1 * max(14px, env(safe-area-inset-top))) -16px 0;
+      padding: calc(18px + env(safe-area-inset-top)) 18px 22px;
+      border-radius: 0 0 30px 30px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .mob-prof-top { display: flex; align-items: center; gap: 14px; }
+    .mob-avatar-lg {
+      width: 56px; height: 56px; border-radius: 50%; background: #ffffff; color: #111111;
+      font-size: 1.35rem; font-weight: 900; display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+    }
+    .mob-prof-strip {
+      background: rgba(255, 255, 255, 0.1);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 16px;
+      padding: 11px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.82rem;
+      font-weight: 700;
+    }
+    .mob-menu-group {
+      background: #ffffff; border: 1px solid var(--border); border-radius: 20px; overflow: hidden;
+    }
+    .mob-menu-row {
+      width: 100%; border: 0; background: #ffffff; padding: 14px 16px;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      font-size: 0.9rem; font-weight: 700; color: var(--text); text-align: left; cursor: pointer;
+      border-bottom: 1px solid var(--border);
+    }
+    .mob-menu-row:last-child { border-bottom: 0; }
+
+    /* Hoja de detalle pantalla (Pantalla 4) */
+    .mob-sheet-backdrop {
+      position: fixed; inset: 0; z-index: 60; background: rgba(0, 0, 0, 0.56);
+      display: flex; align-items: flex-end; justify-content: center;
+    }
+    .mob-sheet {
+      width: min(560px, 100%); background: #ffffff; border-radius: 26px 26px 0 0;
+      padding: 18px 18px calc(20px + env(safe-area-inset-bottom));
+      display: flex; flex-direction: column; gap: 14px; max-height: 88dvh; overflow-y: auto;
+    }
+
+    /* Barra inferior minimalista */
+    .mob-bottom-nav {
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
+      background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(14px);
+      border-top: 1px solid var(--border);
+      padding: 8px 12px calc(10px + env(safe-area-inset-bottom));
+      display: flex; justify-content: space-around; align-items: center;
+    }
+    .mob-nav-btn {
+      border: 0; background: transparent; color: #a1a1aa;
+      display: flex; flex-direction: column; align-items: center; gap: 3px;
+      font-size: 0.7rem; font-weight: 700; cursor: pointer; padding: 4px 12px;
+    }
+    .mob-nav-btn svg { width: 22px; height: 22px; stroke: currentColor; fill: none; stroke-width: 2; }
+    .mob-nav-btn.active { color: #111111; }
+  </style>
+</head>
+<body>
+  <!-- LOGIN WEB (solo navegador externo; el APK usa mobile_entry.html) -->
+  <section id="mob-login-view" class="mob-login-wrap" hidden>
+    <div class="mob-login-brand">
+      <img src="/static/thalix-logo.png" alt="Thalix Vision" />
+      <h1>Thalix Vision</h1>
+    </div>
+    <form id="mob-login-form" class="mob-login-card">
+      <div class="mob-login-title">Iniciar Sesión</div>
+      <input id="mob-user" class="mob-input-dark" type="text" autocomplete="username" placeholder="Usuario" required />
+      <input id="mob-pass" class="mob-input-dark" type="password" autocomplete="current-password" placeholder="Contraseña" required />
+      <label class="mob-check-dark">
+        <input id="mob-remember" type="checkbox" />
+        <span>Guardar credenciales</span>
+      </label>
+      <div id="mob-login-err" class="mob-err-txt"></div>
+      <button type="submit" class="mob-btn-white">Ingresar</button>
+    </form>
+  </section>
+
+  <!-- ================= CLIENTE MÓVIL ================= -->
+  <section id="mob-client-view" class="mob-shell" hidden>
+    <main class="mob-main">
+      <!-- Tab Inicio -->
+      <div id="mob-cli-pane-share" style="display:flex;flex-direction:column;gap:16px;">
+        <div class="mob-greet-row">
+          <div class="mob-greet-left">
+            <div class="mob-brand-sq"><img src="/static/thalix-logo.png" alt="Thalix Vision" /></div>
+            <div style="min-width:0;">
+              <div class="mob-greet-sub">Thalix Vision</div>
+              <div id="mob-cli-greeting" class="mob-greet-title">Cliente</div>
+            </div>
+          </div>
+          <div class="mob-greet-right">
+            <span id="mob-cli-pill" class="mob-pill idle">En espera</span>
+            <button id="mob-cli-avatar-btn" type="button" class="mob-avatar-btn">C</button>
+          </div>
+        </div>
+
+        <div class="mob-hero-dark">
+          <div class="mob-hero-top">
+            <div>
+              <div class="mob-hero-kicker">Mi pantalla</div>
+              <div id="mob-cli-dev-badge" class="mob-hero-title">Celular</div>
+            </div>
+            <span class="mob-pill" style="background:rgba(255,255,255,0.14);">Cliente</span>
+          </div>
+          <div id="mob-share-note" class="mob-note"></div>
+          <div class="mob-hero-actions">
+            <button id="mob-btn-share" type="button" class="mob-btn-light">Compartir pantalla →</button>
+            <button id="mob-btn-stop" type="button" class="mob-btn-ghost-dark" style="width:auto;padding:10px 18px;" hidden>Detener</button>
+          </div>
+        </div>
+
+        <div class="mob-card">
+          <div class="mob-card-head">
+            <span class="mob-card-title">Progresión (PnL)</span>
+          </div>
+          <div id="mob-cli-pnl" class="pnl-box"></div>
+        </div>
+      </div>
+
+      <!-- Tab Servidor -->
+      <div id="mob-cli-pane-server" hidden style="display:flex;flex-direction:column;gap:14px;">
+        <div class="mob-sec-head">
+          <span class="mob-sec-title" style="font-size:1.22rem;">Servidor</span>
+          <span id="mob-cli-host-badge" class="mob-pill idle">—</span>
+        </div>
+        <div class="mob-card">
+          <div class="mob-row-ip">
+            <div>
+              <label class="mob-lbl" for="mob-cli-srv-ip">IP del servidor</label>
+              <input id="mob-cli-srv-ip" class="mob-input" type="text" placeholder="192.168.0.100" />
+            </div>
+            <div>
+              <label class="mob-lbl" for="mob-cli-srv-port">Puerto</label>
+              <input id="mob-cli-srv-port" class="mob-input" type="number" value="8080" />
+            </div>
+          </div>
+          <div class="mob-row-2">
+            <button id="mob-cli-srv-scan" type="button" class="mob-btn-outline">Buscar en red</button>
+            <button id="mob-cli-srv-save" type="button" class="mob-btn">Conectar</button>
+          </div>
+          <div id="mob-cli-srv-msg" class="mob-note" style="color:var(--muted);"></div>
+        </div>
+      </div>
+
+      <!-- Tab Perfil (Encabezado curvo oscuro) -->
+      <div id="mob-cli-pane-profile" hidden style="display:flex;flex-direction:column;gap:16px;">
+        <div class="mob-profile-curve">
+          <div class="mob-prof-top">
+            <div id="mob-cli-avatar-lg" class="mob-avatar-lg">C</div>
+            <div>
+              <div id="mob-cli-name-lg" style="font-size:1.15rem;font-weight:800;">Cliente</div>
+              <div id="mob-cli-user-lbl" style="font-size:0.82rem;color:#a1a1aa;">@cliente</div>
+            </div>
+          </div>
+          <div class="mob-prof-strip">
+            <span>Thalix Vision · Cliente</span>
+            <span id="mob-cli-prof-host">—</span>
+          </div>
+        </div>
+
+        <div class="mob-card">
+          <div class="mob-card-title">Nombre visible</div>
+          <input id="mob-dev-name" class="mob-input" type="text" placeholder="Celular" />
+        </div>
+
+        <div class="mob-card">
+          <div class="mob-card-head">
+            <span class="mob-card-title">Mis APIs (PnL)</span>
+            <button id="mob-cli-add-api" type="button" class="mob-btn-outline" style="width:auto;padding:6px 12px;font-size:0.78rem;">+ Agregar</button>
+          </div>
+          <label class="mob-check">
+            <span>Mostrar gráfica PnL</span>
+            <input id="mob-cli-pnl-enabled" type="checkbox" checked />
+          </label>
+          <div id="mob-cli-apis-list" class="mob-list"></div>
+          <button id="mob-cli-save-apis" type="button" class="mob-btn">Guardar APIs</button>
+          <div id="mob-cli-apis-msg" class="mob-note" style="color:var(--muted);"></div>
+        </div>
+
+        <div class="mob-menu-group">
+          <label class="mob-menu-row">
+            <span>Guardar credenciales</span>
+            <input id="mob-cli-remember" type="checkbox" style="width:18px;height:18px;accent-color:#111111;" />
+          </label>
+        </div>
+
+        <button id="mob-cli-logout" type="button" class="mob-btn-danger">Cerrar sesión</button>
+      </div>
+    </main>
+
+    <nav class="mob-bottom-nav">
+      <button type="button" class="mob-nav-btn active" data-ctab="share">
+        <svg viewBox="0 0 24 24"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>
+        <span>Inicio</span>
+      </button>
+      <button type="button" class="mob-nav-btn" data-ctab="server">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/></svg>
+        <span>Servidor</span>
+      </button>
+      <button type="button" class="mob-nav-btn" data-ctab="profile">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-3.5 4.5-5 8-5s6.5 1.5 8 5"/></svg>
+        <span>Perfil</span>
+      </button>
+    </nav>
+  </section>
+
+  <!-- ================= ADMIN MÓVIL ================= -->
+  <section id="mob-admin-view" class="mob-shell" hidden>
+    <main class="mob-main">
+      <!-- Tab Inicio / Pantallas -->
+      <div id="mob-tab-screens" style="display:flex;flex-direction:column;gap:15px;">
+        <div class="mob-greet-row">
+          <div class="mob-greet-left">
+            <div class="mob-brand-sq"><img src="/static/thalix-logo.png" alt="Thalix Vision" /></div>
+            <div style="min-width:0;">
+              <div class="mob-greet-sub">Thalix Vision</div>
+              <div id="mob-adm-greeting" class="mob-greet-title">Administrador</div>
+            </div>
+          </div>
+          <div class="mob-greet-right">
+            <span id="mob-adm-pill" class="mob-pill live">0 activas</span>
+            <button id="mob-adm-avatar-btn" type="button" class="mob-avatar-btn">A</button>
+          </div>
+        </div>
+
+        <div class="mob-search-pill">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+          <input id="mob-adm-search" type="search" placeholder="Buscar equipo o usuario..." />
+        </div>
+
+        <div class="mob-hero-dark">
+          <div class="mob-hero-top">
+            <div>
+              <div class="mob-hero-kicker">Mi pantalla</div>
+              <div class="mob-hero-title">Transmisión rápida</div>
+            </div>
+            <span id="mob-adm-share-pill" class="mob-pill idle">En espera</span>
+          </div>
+          <div id="mob-adm-share-note" class="mob-note"></div>
+          <div class="mob-hero-actions">
+            <button id="mob-adm-btn-share" type="button" class="mob-btn-light">Compartir pantalla →</button>
+            <button id="mob-adm-btn-stop" type="button" class="mob-btn-ghost-dark" style="width:auto;padding:10px 18px;" hidden>Detener</button>
+          </div>
+        </div>
+
+        <div class="mob-sec-head">
+          <span class="mob-sec-title">Pantallas en vivo</span>
+        </div>
+        <div id="mob-screens-list" class="mob-grid-2"></div>
+      </div>
+
+      <!-- Tab Equipos (Filtros horizontales píldora) -->
+      <div id="mob-tab-devices" hidden style="display:flex;flex-direction:column;gap:14px;">
+        <div class="mob-sec-head">
+          <span class="mob-sec-title" style="font-size:1.22rem;">Equipos y Usuarios</span>
+        </div>
+        <div id="mob-eq-filters" class="mob-filter-pills">
+          <button type="button" class="mob-filter-pill active" data-eqf="all">Todos</button>
+          <button type="button" class="mob-filter-pill" data-eqf="pending">Pendientes</button>
+          <button type="button" class="mob-filter-pill" data-eqf="accepted">Aceptados</button>
+          <button type="button" class="mob-filter-pill" data-eqf="users">Usuarios</button>
+        </div>
+        <div id="mob-devices-list" class="mob-list"></div>
+        <div id="mob-users-list" class="mob-list" hidden></div>
+      </div>
+
+      <!-- Tab TV -->
+      <div id="mob-tab-tv" hidden style="display:flex;flex-direction:column;gap:14px;">
+        <div class="mob-hero-dark">
+          <div class="mob-hero-top">
+            <div>
+              <div class="mob-hero-kicker">Proyección TV</div>
+              <div class="mob-hero-title">Acceso rápido</div>
+            </div>
+            <button id="mob-btn-grid" type="button" class="mob-btn-light" style="padding:7px 13px;font-size:0.78rem;">Cuadrícula</button>
+          </div>
+          <div id="mob-key-box" style="display:flex;align-items:center;justify-content:space-between;gap:10px;background:rgba(255,255,255,0.09);padding:12px 14px;border-radius:14px;" hidden>
+            <span id="mob-key-val" class="mob-key-code">----</span>
+            <button id="mob-copy-key" type="button" class="mob-btn-light" style="padding:7px 13px;">Copiar</button>
+          </div>
+        </div>
+
+        <div class="mob-card">
+          <div class="mob-card-title">Generar clave</div>
+          <form id="mob-key-form" style="display:flex;flex-direction:column;gap:10px;">
+            <div class="mob-row-2">
+              <input id="mob-tv-label" class="mob-input" type="text" placeholder="Nombre TV" />
+              <select id="mob-key-perview" class="mob-input">
+                <option value="0">Todas</option>
+                <option value="2">2 vistas</option>
+                <option value="4">4 vistas</option>
+              </select>
+            </div>
+            <label class="mob-check">
+              <span>Multi-TV (reutilizable)</span>
+              <input id="mob-key-reusable" type="checkbox" />
+            </label>
+            <button type="submit" class="mob-btn">Generar clave</button>
+          </form>
+        </div>
+
+        <div class="mob-card">
+          <div class="mob-card-title">TVs vinculadas</div>
+          <div id="mob-tvs-list" class="mob-list"></div>
+        </div>
+      </div>
+
+      <!-- Tab Perfil / Ajustes (Encabezado curvo oscuro) -->
+      <div id="mob-tab-settings" hidden style="display:flex;flex-direction:column;gap:16px;">
+        <div class="mob-profile-curve">
+          <div class="mob-prof-top">
+            <div id="mob-adm-avatar-lg" class="mob-avatar-lg">A</div>
+            <div>
+              <div id="mob-adm-name-lg" style="font-size:1.15rem;font-weight:800;">Administrador</div>
+              <div id="mob-adm-user-lbl" style="font-size:0.82rem;color:#a1a1aa;">@admin</div>
+            </div>
+          </div>
+          <div class="mob-prof-strip">
+            <span>Puerto activo</span>
+            <span id="mob-port-lbl">8080</span>
+          </div>
+        </div>
+
+        <div class="mob-card">
+          <div class="mob-card-title">Dirección del servidor</div>
+          <div class="mob-row-ip">
+            <input id="mob-adm-srv-ip" class="mob-input" type="text" placeholder="192.168.0.100" />
+            <input id="mob-adm-srv-port" class="mob-input" type="number" value="8080" />
+          </div>
+          <button id="mob-adm-srv-save" type="button" class="mob-btn">Conectar</button>
+        </div>
+
+        <div class="mob-card">
+          <div class="mob-card-head">
+            <span class="mob-card-title">Mis APIs (PnL)</span>
+            <button id="mob-adm-add-api" type="button" class="mob-btn-outline" style="width:auto;padding:6px 12px;font-size:0.78rem;">+ Agregar</button>
+          </div>
+          <label class="mob-check">
+            <span>Mostrar gráfica PnL</span>
+            <input id="mob-adm-pnl-enabled" type="checkbox" checked />
+          </label>
+          <div id="mob-adm-apis-list" class="mob-list"></div>
+          <button id="mob-adm-save-apis" type="button" class="mob-btn">Guardar APIs</button>
+          <div id="mob-adm-apis-msg" class="mob-note" style="color:var(--muted);"></div>
+        </div>
+
+        <div class="mob-menu-group">
+          <label class="mob-menu-row">
+            <span>Guardar credenciales</span>
+            <input id="mob-adm-remember" type="checkbox" style="width:18px;height:18px;accent-color:#111111;" />
+          </label>
+          <button id="mob-btn-reset" type="button" class="mob-menu-row">
+            <span>Empezar desde cero</span>
+            <span>›</span>
+          </button>
+        </div>
+
+        <button id="mob-adm-logout" type="button" class="mob-btn-danger">Cerrar sesión</button>
+      </div>
+    </main>
+
+    <nav class="mob-bottom-nav">
+      <button type="button" class="mob-nav-btn active" data-mtab="screens">
+        <svg viewBox="0 0 24 24"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>
+        <span>Inicio</span>
+      </button>
+      <button type="button" class="mob-nav-btn" data-mtab="devices">
+        <svg viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M10 17h4"/></svg>
+        <span>Equipos</span>
+      </button>
+      <button type="button" class="mob-nav-btn" data-mtab="tv">
+        <svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="13" rx="2"/><path d="M8 2l4 4 4-4"/></svg>
+        <span>TV</span>
+      </button>
+      <button type="button" class="mob-nav-btn" data-mtab="settings">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-3.5 4.5-5 8-5s6.5 1.5 8 5"/></svg>
+        <span>Perfil</span>
+      </button>
+    </nav>
+  </section>
+
+  <!-- Hoja de detalle pantalla (Admin) -->
+  <div id="mob-detail-sheet" class="mob-sheet-backdrop" hidden>
+    <div class="mob-sheet">
+      <div class="mob-card-head">
+        <strong id="mob-detail-title" style="font-size:1.05rem;">Equipo</strong>
+        <button id="mob-detail-close" type="button" class="mob-btn-outline" style="width:auto;padding:6px 13px;">Cerrar</button>
+      </div>
+      <div class="mob-screen-thumb" style="aspect-ratio:16/9;">
+        <img id="mob-detail-img" alt="Vista previa" />
+      </div>
+      <div id="mob-detail-pnl" class="pnl-box"></div>
+      <div class="mob-row-2">
+        <button id="mob-detail-pin" type="button" class="mob-btn-outline">Fijar en TV</button>
+        <button id="mob-detail-focus" type="button" class="mob-btn">Solo 15 s</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/mobile.js"></script>
+</body>
+</html>

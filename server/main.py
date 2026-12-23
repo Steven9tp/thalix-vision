@@ -1,0 +1,2902 @@
+"""
+Servidor central de Thalix Vision.
+Gestiona equipos (conectados y sin servicio), roles, sesiones y proyección en TV.
+"""
+
+import asyncio
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import socket
+import sys
+import time
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from fastapi import Cookie, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+HERE = Path(__file__).resolve().parent
+SERVER_CODE_DIR = HERE / "server" if (HERE / "server" / "static").exists() else HERE
+STATIC_DIR = SERVER_CODE_DIR / "static"
+DATA_DIR = Path(os.environ.get("THALIX_DATA_DIR", str(Path.home() / ".thalix_vision" / "data")))
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+if str(SERVER_CODE_DIR) not in sys.path:
+    sys.path.insert(0, str(SERVER_CODE_DIR))
+
+from auth import AuthManager  # noqa: E402
+
+SESSION_COOKIE = "thalix_session"
+TV_COOKIE = "thalix_tv_code"
+TV_TOKEN_COOKIE = "thalix_tv_token"
+TV_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+TV_AUTO_RETURN_SECONDS = 15
+TV_KEY_TTL_SECONDS = 10 * 60
+CURRENT_PORT = 8080
+
+auth_manager = AuthManager(DATA_DIR / "users.json")
+PCS_CONFIG_FILE = DATA_DIR / "pcs_config.json"
+TV_CONFIG_FILE = DATA_DIR / "tv_config.json"
+TV_PAIRING_FILE = DATA_DIR / "tv_pairing.json"
+PNL_API_FILE = DATA_DIR / "pnl_api.json"
+PNL_CACHE_FILE = DATA_DIR / "pnl_cache.json"
+PNL_HISTORY_FILE = DATA_DIR / "pnl_history.json"
+USER_PNL_APIS_FILE = DATA_DIR / "user_pnl_apis.json"
+
+app = FastAPI(title="Thalix Vision", version="4.0.0")
+
+
+def set_server_port(port: int) -> None:
+    global CURRENT_PORT
+    CURRENT_PORT = int(port)
+
+
+def _hash_secret(raw: str) -> str:
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _normalize_tv_code(code: str | None) -> str:
+    return re.sub(r"[^A-Z0-9]", "", (code or "").strip().upper())
+
+
+def _generate_tv_code() -> str:
+    raw = "".join(secrets.choice(TV_CODE_ALPHABET) for _ in range(8))
+    return f"{raw[:4]}-{raw[4:]}"
+
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.middleware("http")
+async def disable_static_cache(request: Request, call_next: Any) -> Any:
+    response = await call_next(request)
+    if (
+        request.url.path.startswith("/static/")
+        or request.url.path in {"/", "/tv", "/login", "/master", "/mobile"}
+        or request.url.path.startswith("/tv/")
+    ):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return response
+
+
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+def _load_json(path: Path, default: Any) -> Any:
+    if path.exists():
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return default
+
+
+def _save_json(path: Path, data: Any) -> None:
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+# Carga configuración persistente de PCs (apodos + estado aceptado/rechazado + token + pnl)
+raw_pcs_cfg = _load_json(PCS_CONFIG_FILE, {})
+saved_pcs_meta: dict[str, dict[str, Any]] = {}
+if isinstance(raw_pcs_cfg, dict):
+    for k, v in raw_pcs_cfg.items():
+        if isinstance(v, str):
+            saved_pcs_meta[k] = {
+                "name": v,
+                "ip": "",
+                "hostname": k,
+                "status": "accepted",
+                "device_type": "pc",
+                "device_token_hash": "",
+                "worker_user": "",
+                "pnl_url": "",
+                "pnl_urls": {},
+                "pnl_apis": [],
+                "pnl_enabled": True,
+            }
+        elif isinstance(v, dict):
+            raw_purls = v.get("pnl_urls") if isinstance(v.get("pnl_urls"), dict) else {}
+            raw_papis = v.get("pnl_apis") if isinstance(v.get("pnl_apis"), list) else []
+            saved_pcs_meta[k] = {
+                "name": str(v.get("name") or k),
+                "ip": str(v.get("ip") or ""),
+                "hostname": str(v.get("hostname") or k),
+                "status": str(v.get("status") or "accepted"),
+                "device_type": str(v.get("device_type") or "pc"),
+                "device_token_hash": str(v.get("device_token_hash") or ""),
+                "worker_user": str(v.get("worker_user") or ""),
+                "pnl_url": str(v.get("pnl_url") or ""),
+                "pnl_urls": {str(ck): str(cv).strip() for ck, cv in raw_purls.items() if str(ck).strip() and str(cv).strip()},
+                "pnl_apis": [
+                    {
+                        "id": str(it.get("id") or f"api-{i + 1}").strip()[:40],
+                        "name": str(it.get("name") or f"Empresa {i + 1}").strip()[:30],
+                        "api_url": str(it.get("api_url") or "").strip()[:400],
+                        "api_key": str(it.get("api_key") or "").strip()[:250],
+                    }
+                    for i, it in enumerate(raw_papis[:8])
+                    if isinstance(it, dict) and str(it.get("api_url") or "").strip()
+                ],
+                "pnl_enabled": bool(v.get("pnl_enabled", True)),
+            }
+
+user_pnl_apis: dict[str, dict[str, Any]] = _load_json(USER_PNL_APIS_FILE, {})
+if not isinstance(user_pnl_apis, dict):
+    user_pnl_apis = {}
+
+
+def _sanitize_own_pnl_apis(raw_list: list[Any]) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for idx, item in enumerate((raw_list or [])[:8]):
+        if isinstance(item, dict):
+            cid = str(item.get("id") or "").strip()
+            cname = str(item.get("name") or "").strip()
+            url = str(item.get("api_url") or "").strip()
+            key = str(item.get("api_key") or "").strip()
+        else:
+            cid = str(getattr(item, "id", "") or "").strip()
+            cname = str(getattr(item, "name", "") or "").strip()
+            url = str(getattr(item, "api_url", "") or "").strip()
+            key = str(getattr(item, "api_key", "") or "").strip()
+        if not url:
+            continue
+        out.append({
+            "id": (cid or f"api-{idx + 1}")[:40],
+            "name": (cname or f"Empresa {idx + 1}")[:30],
+            "api_url": url[:400],
+            "api_key": key[:250],
+        })
+    return out
+
+tv_pairing_state: dict[str, Any] = _load_json(TV_PAIRING_FILE, {"keys": [], "tvs": {}})
+if not isinstance(tv_pairing_state, dict):
+    tv_pairing_state = {"keys": [], "tvs": {}}
+tv_pairing_state.setdefault("keys", [])
+tv_pairing_state.setdefault("tvs", {})
+
+
+def _save_tv_pairing() -> None:
+    _save_json(TV_PAIRING_FILE, tv_pairing_state)
+
+
+def _format_tv_code(custom_code: str = "") -> str:
+    if not custom_code.strip():
+        return _generate_tv_code()
+    clean = _normalize_tv_code(custom_code)
+    if len(clean) < 6:
+        raise ValueError("La clave debe tener al menos 6 caracteres alfanuméricos.")
+    return f"{clean[:4]}-{clean[4:]}" if len(clean) == 8 else clean
+
+
+def _create_one_time_tv_key(
+    tv_label: str = "TV Principal",
+    ttl_seconds: int = TV_KEY_TTL_SECONDS,
+    reusable: bool = False,
+    custom_code: str = "",
+    screens_per_view: int = 0,
+    pc_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    now = time.time()
+    code_fmt = _format_tv_code(custom_code)
+    code_norm = _normalize_tv_code(code_fmt)
+    clean_pcs = list(dict.fromkeys([str(x).strip().lower() for x in (pc_ids or []) if str(x).strip()]))
+    entry = {
+        "id": secrets.token_hex(6),
+        "code": code_fmt,
+        "code_hash": _hash_secret(code_norm),
+        "label": tv_label.strip() or "TV",
+        "port": int(CURRENT_PORT),
+        "created_at": now,
+        "expires_at": now + max(60, min(int(ttl_seconds), 30 * 24 * 3600)),
+        "reusable": bool(reusable),
+        "use_count": 0,
+        "screens_per_view": max(0, min(int(screens_per_view or 0), 16)),
+        "pc_ids": clean_pcs,
+        "used": False,
+        "used_at": None,
+        "used_by_tv_id": None,
+        "revoked": False,
+    }
+    tv_pairing_state["keys"].insert(0, entry)
+    tv_pairing_state["keys"] = tv_pairing_state["keys"][:60]
+    _save_tv_pairing()
+    return entry
+
+
+def _redeem_one_time_tv_key(code: str, tv_name: str = "", client_ip: str = "") -> tuple[dict[str, Any] | None, str | None, str | None]:
+    norm = _normalize_tv_code(code)
+    if len(norm) < 6:
+        return None, None, "Clave de TV inválida."
+    now = time.time()
+    c_hash = _hash_secret(norm)
+    matched = None
+    for k in tv_pairing_state["keys"]:
+        if k.get("code_hash") == c_hash:
+            matched = k
+            break
+    if not matched:
+        return None, None, "Clave de TV no encontrada o expirada."
+    if matched.get("revoked"):
+        return None, None, "Esta clave fue cancelada por el administrador."
+    if not matched.get("reusable") and matched.get("used"):
+        return None, None, "Esta clave ya fue usada (es de un solo uso). Solicita una nueva."
+    if float(matched.get("expires_at") or 0) <= now:
+        return None, None, "Esta clave expiró. Solicita una nueva al administrador."
+    if int(matched.get("port") or CURRENT_PORT) != int(CURRENT_PORT):
+        return None, None, f"Esta clave corresponde al puerto {matched.get('port')}."
+
+    tv_id = f"tv-{secrets.token_hex(6)}"
+    raw_token = secrets.token_urlsafe(32)
+    matched["use_count"] = int(matched.get("use_count") or 0) + 1
+    matched["last_used_at"] = now
+    if not matched.get("reusable"):
+        matched["used"] = True
+        matched["used_at"] = now
+        matched["used_by_tv_id"] = tv_id
+
+    tv_record = {
+        "tv_id": tv_id,
+        "name": tv_name.strip() or str(matched.get("label") or "TV"),
+        "token_hash": _hash_secret(raw_token),
+        "key_id": str(matched.get("id") or ""),
+        "group_label": str(matched.get("label") or "TV"),
+        "screens_per_view": int(matched.get("screens_per_view") or 0),
+        "pc_ids": list(matched.get("pc_ids") or []),
+        "fit_mode": "contain",
+        "show_pnl": True,
+        "focus_timeout_sec": 15,
+        "port": int(CURRENT_PORT),
+        "last_ip": client_ip,
+        "paired_at": now,
+        "revoked": False,
+    }
+    tv_pairing_state["tvs"][tv_id] = tv_record
+    _save_tv_pairing()
+
+    # Genera automáticamente la siguiente clave pendiente de 1 solo uso si no queda otra activa
+    if not matched.get("reusable"):
+        has_pending = any(
+            (not k.get("used")) and (not k.get("revoked")) and float(k.get("expires_at") or 0) > now
+            for k in tv_pairing_state["keys"]
+        )
+        if not has_pending:
+            nxt = _create_one_time_tv_key("TV")
+            tv_config["tv_code"] = nxt["code"]
+            _save_json(TV_CONFIG_FILE, tv_config)
+    return tv_record, raw_token, None
+
+
+def _verify_tv_token(raw_token: str | None) -> dict[str, Any] | None:
+    if not raw_token:
+        return None
+    t_hash = _hash_secret(raw_token)
+    for tv in tv_pairing_state["tvs"].values():
+        if not tv.get("revoked") and hmac.compare_digest(str(tv.get("token_hash") or ""), t_hash):
+            return tv
+    return None
+
+
+tv_config: dict[str, Any] = _load_json(
+    TV_CONFIG_FILE,
+    {
+        "mode": "grid",
+        "focused_pc_id": None,
+        "hidden_pcs": [],
+        "fit_mode": "contain",
+        "focus_until": None,
+        "focus_pinned": False,
+        "auto_return_seconds": TV_AUTO_RETURN_SECONDS,
+        "tv_code": "",
+    },
+)
+if not isinstance(tv_config, dict):
+    tv_config = {"mode": "grid", "focused_pc_id": None, "hidden_pcs": []}
+tv_config.setdefault("fit_mode", "contain")
+tv_config.setdefault("focus_pinned", False)
+tv_config["auto_return_seconds"] = TV_AUTO_RETURN_SECONDS
+tv_config["focus_until"] = None
+if tv_config.get("mode") == "focus" and not tv_config.get("focus_pinned"):
+    tv_config["mode"] = "grid"
+    tv_config["focused_pc_id"] = None
+
+active_pending_keys = [
+    k for k in tv_pairing_state["keys"]
+    if (not k.get("used")) and (not k.get("revoked")) and float(k.get("expires_at") or 0) > time.time()
+]
+if active_pending_keys:
+    tv_config["tv_code"] = active_pending_keys[0]["code"]
+else:
+    first_key = _create_one_time_tv_key("TV Principal")
+    tv_config["tv_code"] = first_key["code"]
+_save_json(TV_CONFIG_FILE, tv_config)
+
+
+def _default_pnl_companies() -> list[dict[str, str]]:
+    return [
+        {"id": "agencia", "name": "Agencia Textil", "api_url": "http://{ip}:7878/api/metrics/agencia", "api_key": ""},
+        {"id": "backster", "name": "BACKSTER", "api_url": "http://{ip}:7878/api/metrics/backster", "api_key": ""},
+    ]
+
+
+def _normalize_pnl_config(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {"poll_interval": 3, "companies": _default_pnl_companies()}
+    poll_interval = max(2, min(int(raw.get("poll_interval") or 3), 300))
+    raw_comps = raw.get("companies")
+    companies: list[dict[str, str]] = []
+    if isinstance(raw_comps, list) and raw_comps:
+        for idx, c in enumerate(raw_comps[:12]):
+            if not isinstance(c, dict):
+                continue
+            cid = str(c.get("id") or f"comp-{idx + 1}").strip() or f"comp-{idx + 1}"
+            name = str(c.get("name") or f"Empresa {idx + 1}").strip()[:30] or f"Empresa {idx + 1}"
+            companies.append({
+                "id": cid,
+                "name": name,
+                "api_url": str(c.get("api_url") or "").strip()[:400],
+                "api_key": str(c.get("api_key") or "").strip()[:250],
+            })
+    if not companies:
+        c1_name = str(raw.get("company1_name") or "").strip()[:30]
+        c2_name = str(raw.get("company2_name") or "").strip()[:30]
+        legacy_url = str(raw.get("api_url") or "").strip()[:400]
+        legacy_key = str(raw.get("api_key") or "").strip()[:250]
+        if c1_name or c2_name or legacy_url:
+            companies = [
+                {"id": "comp-1", "name": c1_name or "Empresa 1", "api_url": legacy_url, "api_key": legacy_key},
+                {"id": "comp-2", "name": c2_name or "Empresa 2", "api_url": "", "api_key": ""},
+            ]
+        else:
+            companies = _default_pnl_companies()
+    return {"poll_interval": poll_interval, "companies": companies}
+
+
+def _load_pnl_disk_cache() -> dict[str, dict[str, dict[str, Any]]]:
+    raw = _load_json(PNL_CACHE_FILE, {})
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    for cid, entries in raw.items():
+        if not isinstance(entries, dict):
+            continue
+        clean_entries: dict[str, dict[str, Any]] = {}
+        for k, v in entries.items():
+            if isinstance(v, dict):
+                item = dict(v)
+                item["source"] = "cached"
+                clean_entries[str(k)] = item
+        if clean_entries:
+            out[str(cid)] = clean_entries
+    return out
+
+
+def _save_pnl_cache() -> None:
+    try:
+        _save_json(PNL_CACHE_FILE, pnl_company_cache)
+        _save_json(PNL_HISTORY_FILE, pnl_series_history)
+    except Exception:
+        pass
+
+
+def _load_pnl_history_disk() -> dict[str, dict[str, list[float]]]:
+    raw = _load_json(PNL_HISTORY_FILE, {})
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, dict[str, list[float]]] = {}
+    for cid, keys in raw.items():
+        if not isinstance(keys, dict):
+            continue
+        clean_k: dict[str, list[float]] = {}
+        for k, pts in keys.items():
+            if isinstance(pts, list):
+                nums = []
+                for v in pts[-20:]:
+                    try:
+                        nums.append(round(float(v), 2))
+                    except Exception:
+                        pass
+                if len(nums) >= 2:
+                    clean_k[str(k)] = nums
+        if clean_k:
+            out[str(cid)] = clean_k
+    return out
+
+
+pnl_api_config: dict[str, Any] = _normalize_pnl_config(_load_json(PNL_API_FILE, {}))
+pnl_company_cache: dict[str, dict[str, dict[str, Any]]] = _load_pnl_disk_cache()
+pnl_series_history: dict[str, dict[str, list[float]]] = _load_pnl_history_disk()
+pnl_company_errors: dict[str, str] = {}
+pnl_last_fingerprints: dict[str, str] = {}
+pnl_last_sync: float = 0.0
+pnl_last_error: str = ""
+pnl_poll_task: asyncio.Task[None] | None = None
+
+
+def _neutral_company_pnl(company_name: str, source: str = "empty") -> dict[str, Any]:
+    """Estado neutro inicial cuando un equipo aun no tiene datos o movimientos propios."""
+    return {
+        "name": company_name,
+        "delta_pct": 0.0,
+        "series": [],
+        "neutral": True,
+        "status": "neu",
+        "source": source,
+    }
+
+
+def _resolve_pnl_status(
+    delta_pct: float,
+    series: list[float],
+    tendencia: str = "estable",
+    has_activity: bool = False,
+) -> tuple[bool, str]:
+    """Determina si el PnL va bien ('pos'), mal ('neg') o neutro ('neu')."""
+    t_low = str(tendencia or "estable").strip().lower()
+    has_drop = len(series) >= 2 and series[-1] < series[-2]
+    has_gain = len(series) >= 2 and series[-1] > series[-2]
+
+    if delta_pct < -0.05 or t_low == "bajando" or (has_drop and delta_pct <= 0.0):
+        return False, "neg"
+    if not has_activity and len(series) < 2 and abs(delta_pct) < 1e-6:
+        return True, "neu"
+    if delta_pct > 0.05 or t_low == "subiendo" or (has_activity and has_gain):
+        return False, "pos"
+    if has_activity:
+        return False, "pos"
+    return True, "neu"
+
+
+def _apply_realtime_history(cid: str, key: str, raw_entry: dict[str, Any]) -> dict[str, Any]:
+    """Mantiene historial de picos/valles acorde al PnL% en el tiempo (neutro si no hay movimientos)."""
+    entry = dict(raw_entry)
+    entry.pop("total", None)
+    entry.pop("ordenes", None)
+    entry.pop("moneda", None)
+
+    raw_series = [round(float(x), 2) for x in (entry.get("series") or [])]
+    delta_pct = round(float(entry.get("delta_pct") or 0.0), 1)
+    tendencia = str(entry.get("tendencia") or "estable")
+    has_activity = not bool(entry.get("neutral", False))
+
+    hist_bucket = pnl_series_history.setdefault(cid, {})
+    hist = hist_bucket.get(key)
+
+    if len(raw_series) >= 2:
+        # Si ya venia serie multidia en PnL%, la conservamos y vamos agregando cada nuevo cambio de PnL%
+        if hist and len(hist) >= 2:
+            final_series = list(hist)
+            if abs(final_series[-1] - delta_pct) > 1e-6:
+                final_series.append(delta_pct)
+                final_series = final_series[-20:]
+        else:
+            final_series = raw_series[-20:]
+        hist_bucket[key] = list(final_series)
+    else:
+        if not hist:
+            if not has_activity and abs(delta_pct) < 1e-6:
+                final_series = []
+            else:
+                final_series = [0.0, delta_pct]
+                hist_bucket[key] = list(final_series)
+        else:
+            if abs(hist[-1] - delta_pct) > 1e-6:
+                hist.append(delta_pct)
+                if len(hist) > 20:
+                    del hist[:-20]
+            final_series = list(hist)
+
+    if len(final_series) >= 2 and abs(delta_pct) < 1e-6 and abs(final_series[-1] - final_series[-2]) > 1e-6:
+        delta_pct = round(final_series[-1] - final_series[-2], 1)
+
+    is_neutral, status = _resolve_pnl_status(delta_pct, final_series, tendencia, has_activity or len(final_series) >= 2)
+    entry["series"] = [] if is_neutral else final_series
+    entry["delta_pct"] = delta_pct
+    entry["neutral"] = is_neutral
+    entry["status"] = status
+    return entry
+
+
+def _parse_agencia_textil_entry(data: dict[str, Any], comp_name: str) -> dict[str, Any]:
+    resumen = data.get("resumen") if isinstance(data.get("resumen"), dict) else {}
+    serie_diaria = data.get("serie_diaria") if isinstance(data.get("serie_diaria"), list) else []
+    day_totals: list[float] = []
+    for pt in serie_diaria[-20:]:
+        if isinstance(pt, dict):
+            val = pt.get("ingresos")
+            if val is None:
+                val = pt.get("pnl_acumulado", 0.0)
+            try:
+                day_totals.append(round(float(val), 2))
+            except Exception:
+                pass
+
+    pnl_var_raw = resumen.get("pnl_variacion_pct")
+    avance_raw = resumen.get("avance_meta_pct")
+    try:
+        pnl_var = float(pnl_var_raw) if pnl_var_raw is not None else 0.0
+    except Exception:
+        pnl_var = 0.0
+    try:
+        avance = float(avance_raw) if avance_raw is not None else 0.0
+    except Exception:
+        avance = 0.0
+
+    try:
+        total_ing = float(resumen.get("ingresos_totales", 0.0))
+    except Exception:
+        total_ing = 0.0
+    try:
+        ordenes = int(resumen.get("ordenes_totales", 0))
+    except Exception:
+        ordenes = 0
+
+    has_activity = total_ing > 0.0 or ordenes > 0 or len(day_totals) > 0
+
+    if len(day_totals) >= 2 or abs(pnl_var) > 1e-6:
+        delta_pct = round(pnl_var, 1)
+    elif has_activity:
+        delta_pct = round(avance, 1)
+    else:
+        delta_pct = 0.0
+
+    # Convierte la serie diaria en variaciones PnL% (nunca expone dinero en la serie)
+    pnl_series: list[float] = []
+    if len(day_totals) >= 2:
+        pnl_series.append(0.0)
+        for idx in range(1, len(day_totals)):
+            prev_v = day_totals[idx - 1]
+            cur_v = day_totals[idx]
+            if prev_v > 0.0:
+                step_pct = round(((cur_v - prev_v) / prev_v) * 100.0, 1)
+            elif cur_v > 0.0:
+                step_pct = 100.0
+            else:
+                step_pct = 0.0
+            pnl_series.append(step_pct)
+    elif has_activity:
+        pnl_series = [0.0, delta_pct]
+
+    tendencia = str(resumen.get("tendencia") or "estable")
+    is_neutral, status = _resolve_pnl_status(delta_pct, pnl_series, tendencia, has_activity)
+
+    return {
+        "name": comp_name or str(data.get("nombre") or "Empresa"),
+        "delta_pct": delta_pct,
+        "series": [] if is_neutral else pnl_series,
+        "tendencia": tendencia,
+        "neutral": is_neutral,
+        "status": status,
+        "source": "live",
+    }
+
+
+def _normalize_company_entry(raw: Any, default_name: str) -> dict[str, Any]:
+    if isinstance(raw, (int, float)):
+        delta = round(float(raw), 1)
+        if abs(delta) < 1e-6:
+            return _neutral_company_pnl(default_name, source="live")
+        series = [0.0, delta]
+        is_neutral, status = _resolve_pnl_status(delta, series, "estable", True)
+        return {
+            "name": default_name,
+            "delta_pct": delta,
+            "series": series,
+            "neutral": is_neutral,
+            "status": status,
+            "source": "live",
+        }
+    if not isinstance(raw, dict):
+        return _neutral_company_pnl(default_name, source="empty")
+    if "resumen" in raw or "serie_diaria" in raw:
+        return _parse_agencia_textil_entry(raw, default_name)
+    name = str(raw.get("name") or raw.get("company") or raw.get("empresa") or default_name).strip() or default_name
+    raw_series = raw.get("series") or raw.get("history") or raw.get("points") or raw.get("values")
+    series: list[float] = []
+    if isinstance(raw_series, list):
+        for v in raw_series[-20:]:
+            try:
+                series.append(round(float(v), 2))
+            except Exception:
+                pass
+    delta_raw = raw.get("delta_pct")
+    if delta_raw is None:
+        delta_raw = raw.get("pnl_pct") if raw.get("pnl_pct") is not None else raw.get("pct")
+    if delta_raw is None:
+        delta_raw = raw.get("pnl")
+    if delta_raw is not None:
+        try:
+            delta = round(float(delta_raw), 1)
+        except Exception:
+            delta = 0.0
+    elif len(series) >= 2:
+        delta = round(((series[-1] - series[0]) / max(1.0, abs(series[0]))) * 100.0, 1)
+    else:
+        delta = 0.0
+
+    tendencia = str(raw.get("tendencia") or "estable")
+    has_act = len(series) >= 2 or abs(delta) > 1e-6
+    is_neutral, status = _resolve_pnl_status(delta, series, tendencia, has_act)
+    return {
+        "name": name,
+        "delta_pct": delta,
+        "series": [] if is_neutral else series,
+        "neutral": is_neutral,
+        "status": status,
+        "source": "live",
+    }
+
+
+def _parse_single_company_payload(data: Any, comp_name: str) -> dict[str, dict[str, Any]]:
+    if isinstance(data, dict):
+        workers_raw = data.get("por_asesor") or data.get("workers") or data.get("trabajadores")
+        if isinstance(workers_raw, dict):
+            out_w: dict[str, dict[str, Any]] = {}
+            for k, v in workers_raw.items():
+                clean_k = str(k).strip().lower()
+                if clean_k and isinstance(v, (dict, int, float)):
+                    entry = _normalize_company_entry(v, comp_name)
+                    entry["name"] = comp_name
+                    out_w[clean_k] = entry
+            if out_w:
+                return out_w
+        if isinstance(workers_raw, list):
+            out_l: dict[str, dict[str, Any]] = {}
+            for item in workers_raw:
+                if isinstance(item, dict):
+                    k = str(item.get("asesor") or item.get("pc_id") or item.get("username") or item.get("user") or item.get("name") or item.get("id") or "").strip().lower()
+                    if k:
+                        entry = _normalize_company_entry(item, comp_name)
+                        entry["name"] = comp_name
+                        out_l[k] = entry
+            if out_l:
+                return out_l
+        if "resumen" in data or "serie_diaria" in data:
+            return {"__single__": _parse_agencia_textil_entry(data, comp_name)}
+    records: list[tuple[str, Any]] = []
+    if isinstance(data, list):
+        for item in data:
+            if isinstance(item, dict):
+                k = str(item.get("pc_id") or item.get("asesor") or item.get("username") or item.get("user") or item.get("name") or item.get("id") or "").strip().lower()
+                if k:
+                    records.append((k, item))
+    elif isinstance(data, dict):
+        seq = data.get("items") or data.get("users") or data.get("pcs") or data.get("data")
+        if isinstance(seq, list):
+            for item in seq:
+                if isinstance(item, dict):
+                    k = str(item.get("pc_id") or item.get("asesor") or item.get("username") or item.get("user") or item.get("name") or item.get("id") or "").strip().lower()
+                    if k:
+                        records.append((k, item))
+        else:
+            for k, v in data.items():
+                if isinstance(v, (dict, int, float)):
+                    records.append((str(k).strip().lower(), v))
+    parsed: dict[str, dict[str, Any]] = {}
+    for key, rec in records:
+        entry = _normalize_company_entry(rec, comp_name)
+        entry["name"] = comp_name
+        parsed[key] = entry
+    return parsed
+
+
+def _extract_url_path(url: str) -> str:
+    if url.startswith("/"):
+        return url
+    try:
+        parsed = urllib.parse.urlparse(url)
+        path = parsed.path or ""
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+        return path
+    except Exception:
+        return ""
+
+
+def _fetch_external_pnl_sync(url: str, api_key: str, timeout: float = 3.5) -> Any:
+    headers = {"Accept": "application/json", "User-Agent": "ThalixVision/4.0"}
+    if api_key.strip():
+        headers["Authorization"] = f"Bearer {api_key.strip()}"
+        headers["X-API-Key"] = api_key.strip()
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _url_uses_pc_template(url: str) -> bool:
+    u = url.strip()
+    return u.startswith("/") or any(tok in u for tok in ("{ip}", "{user}", "{usuario}", "{asesor}", "{pc}", "{pc_id}", "{name}", "{hostname}"))
+
+
+def _resolve_pc_target_url(pc: "PCState", cid: str, global_url: str, first_cid: str) -> str:
+    """Resuelve una URL exclusiva para esta PC y esta empresa sin mezclarla con otras."""
+    per_comp = str((pc.pnl_urls or {}).get(cid) or "").strip()
+    if per_comp.startswith(("http://", "https://")):
+        return per_comp
+    pc_ip = str(pc.ip or "").strip()
+    if per_comp.startswith("/") and pc_ip:
+        return f"http://{pc_ip}:7878{per_comp}"
+
+    legacy = str(pc.pnl_url or "").strip()
+    if legacy.startswith(("http://", "https://")):
+        g_path = _extract_url_path(global_url.replace("{ip}", pc_ip or "127.0.0.1"))
+        if "/api/" not in legacy:
+            return legacy.rstrip("/") + (g_path if g_path.startswith("/") else "/api/metrics/agencia")
+        if (not global_url) or cid == first_cid:
+            return legacy
+    elif legacy.startswith("/") and pc_ip:
+        return f"http://{pc_ip}:7878{legacy}"
+
+    if not global_url or not _url_uses_pc_template(global_url):
+        return ""
+
+    if ("{ip}" in global_url or global_url.startswith("/")) and not pc_ip:
+        return ""
+    if global_url.startswith("/"):
+        return f"http://{pc_ip}:7878{global_url}"
+
+    user_alias = str(pc.worker_user or "").strip()
+    if not user_alias and legacy and not legacy.startswith(("http://", "https://", "/")):
+        user_alias = legacy
+    if not user_alias:
+        user_alias = str(pc.name or pc.pc_id).strip()
+
+    out = global_url.replace("{ip}", pc_ip)
+    out = out.replace("{user}", urllib.parse.quote(user_alias, safe=""))
+    out = out.replace("{usuario}", urllib.parse.quote(user_alias, safe=""))
+    out = out.replace("{asesor}", urllib.parse.quote(user_alias, safe=""))
+    out = out.replace("{pc}", urllib.parse.quote(pc.pc_id, safe=""))
+    out = out.replace("{pc_id}", urllib.parse.quote(pc.pc_id, safe=""))
+    out = out.replace("{name}", urllib.parse.quote(pc.name, safe=""))
+    out = out.replace("{hostname}", urllib.parse.quote(pc.hostname, safe=""))
+    return out
+
+
+def _pick_worker_entry(parsed: dict[str, dict[str, Any]], pc: "PCState") -> dict[str, Any] | None:
+    if "__single__" in parsed and len(parsed) == 1:
+        return parsed["__single__"]
+    legacy = str(pc.pnl_url or "").strip().lower()
+    keys = [
+        f"pc:{pc.pc_id.lower()}",
+        str(pc.worker_user or "").strip().lower(),
+        legacy if legacy and not legacy.startswith(("http://", "https://", "/")) else "",
+        pc.pc_id.lower(),
+        pc.name.strip().lower(),
+        pc.hostname.strip().lower(),
+        str(pc.ip or "").strip().lower(),
+    ]
+    for k in keys:
+        if k and k in parsed:
+            return parsed[k]
+    return parsed.get("__single__")
+
+
+def _mark_company_cache_stale(cid: str) -> None:
+    existing = pnl_company_cache.get(cid)
+    if not existing:
+        return
+    for entry in existing.values():
+        if isinstance(entry, dict):
+            entry["source"] = "cached"
+
+
+async def _refresh_single_company(comp: dict[str, str]) -> bool:
+    cid = comp["id"]
+    cname = comp["name"]
+    global_url = str(comp.get("api_url") or "").strip()
+    api_key = str(comp.get("api_key") or "")
+    comps_cfg = pnl_api_config.get("companies") or []
+    first_cid = str(comps_cfg[0]["id"]) if comps_cfg else cid
+
+    prev = pnl_company_cache.get(cid) or {}
+    merged: dict[str, dict[str, Any]] = {
+        k: {**v, "source": "cached"}
+        for k, v in prev.items()
+        if isinstance(v, dict) and k not in ("*", "__single__")
+    }
+
+    pc_targets: dict[str, list["PCState"]] = {}
+    for pc in list(pcs.values()):
+        t_url = _resolve_pc_target_url(pc, cid, global_url, first_cid)
+        if t_url:
+            pc_targets.setdefault(t_url, []).append(pc)
+
+    if not global_url and not pc_targets:
+        pnl_company_cache.pop(cid, None)
+        pnl_company_errors.pop(cid, None)
+        return False
+
+    any_ok = False
+    last_err = ""
+
+    # 1) Consultar URLs exclusivas por PC (nunca comparte respuesta entre PCs diferentes)
+    if pc_targets:
+        async def _fetch_pc_target(t_url: str, target_pcs: list["PCState"]) -> tuple[list["PCState"], dict[str, dict[str, Any]] | None]:
+            try:
+                raw = await asyncio.to_thread(_fetch_external_pnl_sync, t_url, api_key, 2.2)
+                return target_pcs, _parse_single_company_payload(raw, cname)
+            except Exception:
+                # Fallback offline a IP LAN local de esa misma PC si la URL era externa (https)
+                path = _extract_url_path(t_url)
+                if path.startswith("/api/"):
+                    for tp in target_pcs:
+                        if tp.ip:
+                            fb_url = f"http://{tp.ip}:7878{path}"
+                            if fb_url != t_url:
+                                try:
+                                    raw_fb = await asyncio.to_thread(_fetch_external_pnl_sync, fb_url, api_key, 1.8)
+                                    return target_pcs, _parse_single_company_payload(raw_fb, cname)
+                                except Exception:
+                                    pass
+                return target_pcs, None
+
+        pc_results = await asyncio.gather(*(_fetch_pc_target(u, ps) for u, ps in pc_targets.items()))
+        for target_pcs, parsed in pc_results:
+            if not parsed:
+                continue
+            any_ok = True
+            for tp in target_pcs:
+                chosen = _pick_worker_entry(parsed, tp)
+                if chosen:
+                    k = f"pc:{tp.pc_id.lower()}"
+                    merged[k] = _apply_realtime_history(cid, k, chosen)
+
+    # 2) Si la URL global es fija (sin {ip}/{user}), consultar como API multi-trabajador o ligada solo al host exacto
+    if global_url and not _url_uses_pc_template(global_url):
+        parsed_global: dict[str, dict[str, Any]] | None = None
+        used_url = global_url
+        try:
+            raw_g = await asyncio.to_thread(_fetch_external_pnl_sync, global_url, api_key, 3.5)
+            parsed_global = _parse_single_company_payload(raw_g, cname)
+        except Exception as exc:
+            last_err = str(exc)[:100]
+            path = _extract_url_path(global_url)
+            if path.startswith("/api/") and "127.0.0.1" not in global_url and "localhost" not in global_url:
+                try:
+                    used_url = f"http://127.0.0.1:7878{path}"
+                    raw_fb = await asyncio.to_thread(_fetch_external_pnl_sync, used_url, api_key, 2.0)
+                    parsed_global = _parse_single_company_payload(raw_fb, cname)
+                except Exception:
+                    parsed_global = None
+
+        if parsed_global:
+            any_ok = True
+            worker_keys = {k: v for k, v in parsed_global.items() if k != "__single__"}
+            if worker_keys:
+                for wk, wval in worker_keys.items():
+                    merged[wk] = _apply_realtime_history(cid, wk, wval)
+            elif "__single__" in parsed_global:
+                host = (urllib.parse.urlparse(used_url).hostname or "").strip().lower()
+                local_ips = {"127.0.0.1", "::1", "localhost"} | {ip.lower() for ip in get_lan_ips()}
+                single_entry = parsed_global["__single__"]
+                for tp in list(pcs.values()):
+                    tp_ip = str(tp.ip or "").strip().lower()
+                    pc_key = f"pc:{tp.pc_id.lower()}"
+                    if pc_key in merged and merged[pc_key].get("source") == "live":
+                        continue
+                    is_host_match = (host in local_ips and tp_ip in local_ips) or (host and tp_ip == host)
+                    if is_host_match:
+                        merged[pc_key] = _apply_realtime_history(cid, pc_key, single_entry)
+
+    if any_ok:
+        pnl_company_cache[cid] = merged
+        pnl_company_errors.pop(cid, None)
+        return True
+
+    if merged:
+        pnl_company_cache[cid] = merged
+    if pc_targets and not global_url:
+        pnl_company_errors[cid] = f"{cname}: sin respuesta en equipos"
+    elif last_err:
+        pnl_company_errors[cid] = f"{cname}: {last_err}"
+    else:
+        pnl_company_errors[cid] = f"{cname}: sin respuesta en cada PC/LAN"
+    return False
+
+
+async def _refresh_pc_own_apis(pc: "PCState") -> bool:
+    if not pc.pnl_apis or not pc.pnl_enabled:
+        return False
+    any_ok = False
+    pc_ip = str(pc.ip or "").strip()
+    user_alias = str(pc.worker_user or pc.name or pc.pc_id).strip()
+    pc_key = f"pc:{pc.pc_id.lower()}"
+    for item in pc.pnl_apis:
+        raw_url = str(item.get("api_url") or "").strip()
+        if not raw_url:
+            continue
+        cid = f"own:{pc.pc_id.lower()}:{item.get('id') or 'api'}"
+        cname = str(item.get("name") or "Empresa")
+        api_key = str(item.get("api_key") or "")
+
+        if raw_url.startswith("/") and pc_ip:
+            t_url = f"http://{pc_ip}:7878{raw_url}"
+        else:
+            t_url = (
+                raw_url.replace("{ip}", pc_ip)
+                .replace("{user}", urllib.parse.quote(user_alias, safe=""))
+                .replace("{usuario}", urllib.parse.quote(user_alias, safe=""))
+                .replace("{asesor}", urllib.parse.quote(user_alias, safe=""))
+                .replace("{pc}", urllib.parse.quote(pc.pc_id, safe=""))
+                .replace("{pc_id}", urllib.parse.quote(pc.pc_id, safe=""))
+                .replace("{name}", urllib.parse.quote(pc.name, safe=""))
+                .replace("{hostname}", urllib.parse.quote(pc.hostname, safe=""))
+            )
+        if not t_url.startswith(("http://", "https://")):
+            continue
+
+        parsed = None
+        try:
+            raw = await asyncio.to_thread(_fetch_external_pnl_sync, t_url, api_key, 2.2)
+            parsed = _parse_single_company_payload(raw, cname)
+        except Exception:
+            path = _extract_url_path(t_url)
+            if path.startswith("/api/") and pc_ip:
+                fb_url = f"http://{pc_ip}:7878{path}"
+                if fb_url != t_url:
+                    try:
+                        raw_fb = await asyncio.to_thread(_fetch_external_pnl_sync, fb_url, api_key, 1.8)
+                        parsed = _parse_single_company_payload(raw_fb, cname)
+                    except Exception:
+                        parsed = None
+
+        if parsed:
+            chosen = _pick_worker_entry(parsed, pc)
+            if chosen:
+                pnl_company_cache.setdefault(cid, {})[pc_key] = _apply_realtime_history(cid, pc_key, chosen)
+                any_ok = True
+        else:
+            _mark_company_cache_stale(cid)
+    return any_ok
+
+
+async def _refresh_external_pnl_once(force_broadcast: bool = False) -> bool:
+    global pnl_last_sync, pnl_last_error
+    comps = pnl_api_config.get("companies") or []
+    has_pc_custom = any(
+        bool(pc.pnl_url.strip()) or any(str(v).strip() for v in (pc.pnl_urls or {}).values()) or bool(pc.pnl_apis)
+        for pc in pcs.values()
+    )
+    active_comps = [c for c in comps if str(c.get("api_url") or "").strip()]
+    if not active_comps and not has_pc_custom:
+        pnl_company_cache.clear()
+        pnl_company_errors.clear()
+        pnl_last_error = ""
+        return False
+
+    tasks: list[Any] = []
+    if active_comps or any(bool(pc.pnl_url.strip()) or bool(pc.pnl_urls) for pc in pcs.values()):
+        tasks.extend(_refresh_single_company(c) for c in comps)
+    for pc in list(pcs.values()):
+        if pc.pnl_apis:
+            tasks.append(_refresh_pc_own_apis(pc))
+    results = await asyncio.gather(*tasks) if tasks else []
+    if any(results):
+        _save_pnl_cache()
+    pnl_last_sync = time.time()
+    pnl_last_error = " | ".join(pnl_company_errors.values())[:200]
+    for pc in list(pcs.values()):
+        pc_dict = pc.to_public_dict(include_frame=False)
+        fp = json.dumps(pc_dict.get("pnl"), sort_keys=True, separators=(",", ":"))
+        if force_broadcast or pnl_last_fingerprints.get(pc.pc_id) != fp:
+            pnl_last_fingerprints[pc.pc_id] = fp
+            await broadcast_to_tvs({"type": "pc_status", "pc": pc_dict})
+            await broadcast_to_masters({"type": "pc_status", "pc": pc_dict})
+    return not bool(pnl_company_errors)
+
+
+async def _pnl_poll_loop() -> None:
+    while True:
+        interval = max(2, min(int(pnl_api_config.get("poll_interval") or 3), 300))
+        has_any = any(str(c.get("api_url") or "").strip() for c in (pnl_api_config.get("companies") or [])) or any(
+            bool(pc.pnl_url.strip()) or any(str(v).strip() for v in (pc.pnl_urls or {}).values()) or bool(pc.pnl_apis)
+            for pc in pcs.values()
+        )
+        if has_any:
+            await _refresh_external_pnl_once(force_broadcast=False)
+        await asyncio.sleep(interval)
+
+
+@app.on_event("startup")
+async def _start_pnl_poller() -> None:
+    global pnl_poll_task
+    if pnl_poll_task is None or pnl_poll_task.done():
+        pnl_poll_task = asyncio.create_task(_pnl_poll_loop())
+
+
+def _build_pc_pnl(pc: "PCState") -> dict[str, Any]:
+    """Estructura PnL estrictamente aislada por PC y usuario (nunca mezcla datos entre trabajadores)."""
+    comps_cfg = pnl_api_config.get("companies") or _default_pnl_companies()
+    pc_ip = str(getattr(pc, "ip", "") or "").strip().lower()
+    pc_worker = str(getattr(pc, "worker_user", "") or "").strip().lower()
+    legacy_raw = str(getattr(pc, "pnl_url", "") or "").strip().lower()
+    legacy_alias = legacy_raw if legacy_raw and not legacy_raw.startswith(("http://", "https://", "/")) else ""
+
+    candidates = [
+        f"pc:{pc.pc_id.lower()}",
+        pc_worker,
+        legacy_alias,
+        pc.pc_id.lower(),
+        pc.name.strip().lower(),
+        pc.hostname.strip().lower(),
+        pc_ip,
+    ]
+    any_global_api = any(str(c.get("api_url") or "").strip() for c in comps_cfg)
+    companies_out: list[dict[str, Any]] = []
+    any_live = False
+    any_cached = False
+    own_apis = list(getattr(pc, "pnl_apis", None) or [])
+
+    if own_apis:
+        pc_key = f"pc:{pc.pc_id.lower()}"
+        for item in own_apis:
+            cid = f"own:{pc.pc_id.lower()}:{item.get('id') or 'api'}"
+            cname = str(item.get("name") or "Empresa")
+            comp_cache = pnl_company_cache.get(cid) or {}
+            found = comp_cache.get(pc_key)
+            if found:
+                entry = dict(found)
+                entry.pop("total", None)
+                entry.pop("ordenes", None)
+                entry.pop("moneda", None)
+                entry["name"] = cname
+                companies_out.append(entry)
+                if entry.get("source") == "cached":
+                    any_cached = True
+                else:
+                    any_live = True
+            else:
+                unlinked = _neutral_company_pnl(cname, source="unlinked")
+                unlinked["waiting"] = True
+                companies_out.append(unlinked)
+    else:
+        for comp in comps_cfg:
+            cid = comp["id"]
+            cname = comp["name"]
+            comp_has_api = bool(str(comp.get("api_url") or "").strip()) or bool(str((pc.pnl_urls or {}).get(cid) or "").strip()) or bool(legacy_raw)
+            comp_cache = pnl_company_cache.get(cid) or {}
+            found = None
+            for cand in candidates:
+                if cand and cand in comp_cache:
+                    found = comp_cache[cand]
+                    break
+            if found:
+                entry = dict(found)
+                entry.pop("total", None)
+                entry.pop("ordenes", None)
+                entry.pop("moneda", None)
+                entry["name"] = cname
+                companies_out.append(entry)
+                if entry.get("source") == "cached":
+                    any_cached = True
+                else:
+                    any_live = True
+            elif comp_has_api or any_global_api:
+                unlinked = _neutral_company_pnl(cname, source="unlinked")
+                unlinked["waiting"] = True
+                companies_out.append(unlinked)
+            else:
+                companies_out.append(_neutral_company_pnl(cname, source="empty"))
+
+    primary = companies_out[0] if companies_out else _neutral_company_pnl("Empresa 1", source="empty")
+    mode = "live" if any_live else ("cached" if any_cached else ("waiting" if (own_apis or any_global_api) else "neutral"))
+    return {
+        "enabled": bool(pc.pnl_enabled),
+        "mode": mode,
+        "worker_user": str(getattr(pc, "worker_user", "") or ""),
+        "pnl_url": pc.pnl_url,
+        "pnl_urls": dict(getattr(pc, "pnl_urls", None) or {}),
+        "own_apis_count": len(own_apis),
+        "delta_pct": primary["delta_pct"],
+        "series": primary["series"],
+        "companies": companies_out,
+    }
+
+
+@dataclass
+class PCState:
+    pc_id: str
+    name: str
+    hostname: str
+    ip: str
+    status: str = "pending"  # pending | accepted | rejected
+    device_type: str = "pc"  # pc | mobile
+    device_token_hash: str = ""
+    worker_user: str = ""
+    pnl_url: str = ""
+    pnl_urls: dict[str, str] = field(default_factory=dict)
+    pnl_apis: list[dict[str, str]] = field(default_factory=list)
+    pnl_enabled: bool = True
+    resolution: str = ""
+    online: bool = False
+    last_seen: float = 0.0
+    last_frame: str = ""
+    last_frame_format: str = "jpeg"
+    websocket: WebSocket | None = field(default=None, repr=False)
+
+    def to_public_dict(self, include_frame: bool = True) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "pc_id": self.pc_id,
+            "name": self.name,
+            "hostname": self.hostname,
+            "ip": self.ip,
+            "status": self.status,
+            "device_type": self.device_type,
+            "worker_user": self.worker_user,
+            "resolution": self.resolution,
+            "online": self.online,
+            "last_seen": self.last_seen,
+            "pnl": _build_pc_pnl(self),
+        }
+        if include_frame and self.last_frame:
+            payload["frame"] = self.last_frame
+            payload["frame_format"] = self.last_frame_format
+        return payload
+
+
+pcs: dict[str, PCState] = {
+    pid: PCState(
+        pc_id=pid,
+        name=meta["name"],
+        hostname=meta.get("hostname", pid),
+        ip=meta.get("ip", ""),
+        status=meta.get("status", "accepted"),
+        device_type=meta.get("device_type", "pc"),
+        device_token_hash=meta.get("device_token_hash", ""),
+        worker_user=str(meta.get("worker_user") or ""),
+        pnl_url=str(meta.get("pnl_url") or ""),
+        pnl_urls=dict(meta.get("pnl_urls") or {}),
+        pnl_apis=list(meta.get("pnl_apis") or []),
+        pnl_enabled=bool(meta.get("pnl_enabled", True)),
+        online=False,
+    )
+    for pid, meta in saved_pcs_meta.items()
+}
+
+class ViewerConnection:
+    """Cola no bloqueante por visor: coalesce de frames por PC sin frenar al servidor."""
+
+    def __init__(self, websocket: WebSocket, tv_id: str = "") -> None:
+        self.websocket = websocket
+        self.tv_id = tv_id
+        self.control_queue: asyncio.Queue[str] = asyncio.Queue(maxsize=64)
+        self.pending_frames: dict[str, str] = {}
+        self.wake_event = asyncio.Event()
+        self.closed = False
+
+    def enqueue_control(self, raw: str) -> None:
+        if self.closed:
+            return
+        if self.control_queue.full():
+            try:
+                self.control_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        try:
+            self.control_queue.put_nowait(raw)
+        except asyncio.QueueFull:
+            pass
+        self.wake_event.set()
+
+    def enqueue_frame(self, pc_id: str, raw: str) -> None:
+        if self.closed:
+            return
+        self.pending_frames[pc_id] = raw
+        self.wake_event.set()
+
+    async def sender_loop(self) -> None:
+        try:
+            while not self.closed:
+                await self.wake_event.wait()
+                self.wake_event.clear()
+
+                while not self.closed:
+                    try:
+                        msg = self.control_queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
+                    await asyncio.wait_for(self.websocket.send_text(msg), timeout=4.0)
+
+                while not self.closed and self.pending_frames:
+                    pc_id = next(iter(self.pending_frames))
+                    raw = self.pending_frames.pop(pc_id)
+                    await asyncio.wait_for(self.websocket.send_text(raw), timeout=4.0)
+        except Exception:
+            self.closed = True
+            try:
+                await self.websocket.close()
+            except Exception:
+                pass
+
+
+tv_clients: set[ViewerConnection] = set()
+master_clients: set[ViewerConnection] = set()
+tv_focus_task: asyncio.Task[None] | None = None
+
+
+def _persist_pcs_meta() -> None:
+    data = {
+        pid: {
+            "name": st.name,
+            "ip": st.ip,
+            "hostname": st.hostname,
+            "status": st.status,
+            "device_type": st.device_type,
+            "device_token_hash": st.device_token_hash,
+            "worker_user": st.worker_user,
+            "pnl_url": st.pnl_url,
+            "pnl_urls": st.pnl_urls,
+            "pnl_apis": st.pnl_apis,
+            "pnl_enabled": st.pnl_enabled,
+        }
+        for pid, st in pcs.items()
+    }
+    _save_json(PCS_CONFIG_FILE, data)
+
+
+def get_lan_ips() -> list[str]:
+    ips: list[str] = []
+    try:
+        hostname = socket.gethostname()
+        for info in socket.getaddrinfo(hostname, None, socket.AF_INET):
+            ip = info[4][0]
+            if not ip.startswith("127.") and ip not in ips:
+                ips.append(ip)
+    except OSError:
+        pass
+    if not ips:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("8.8.8.8", 80))
+                ip = s.getsockname()[0]
+                if ip not in ips:
+                    ips.append(ip)
+        except OSError:
+            pass
+    return ips or ["127.0.0.1"]
+
+
+async def _broadcast_set(clients: set[ViewerConnection], message: dict[str, Any]) -> None:
+    if not clients:
+        return
+    raw = json.dumps(message)
+    msg_type = message.get("type")
+    pc_id = str(message.get("pc_id") or "")
+    for viewer in list(clients):
+        if viewer.closed:
+            clients.discard(viewer)
+            continue
+        if msg_type == "frame" and pc_id:
+            viewer.enqueue_frame(pc_id, raw)
+        else:
+            viewer.enqueue_control(raw)
+
+
+async def broadcast_to_tvs(message: dict[str, Any]) -> None:
+    await _broadcast_set(tv_clients, message)
+
+
+async def broadcast_to_masters(message: dict[str, Any]) -> None:
+    await _broadcast_set(master_clients, message)
+
+
+async def broadcast_tv_status_to_masters() -> None:
+    await broadcast_to_masters(
+        {
+            "type": "tv_status",
+            "tv_connected": len(tv_clients),
+            "tv_config": tv_config,
+        }
+    )
+
+
+async def _notify_agent_status(pc_id: str, new_token: str | None = None) -> None:
+    state = pcs.get(pc_id)
+    if state and state.websocket:
+        try:
+            msg: dict[str, Any] = {
+                "type": "agent_status",
+                "status": state.status,
+                "name": state.name,
+            }
+            if new_token:
+                msg["device_token"] = new_token
+            await state.websocket.send_text(json.dumps(msg))
+        except Exception:
+            pass
+
+
+def _is_tv_authorized(
+    session_token: str | None,
+    tv_token_cookie: str | None,
+) -> tuple[bool, str]:
+    session = auth_manager.get_session(session_token)
+    if session and session["role"] == "admin":
+        return True, f"admin:{session['username']}"
+    tv_rec = _verify_tv_token(tv_token_cookie)
+    if tv_rec:
+        return True, str(tv_rec["tv_id"])
+    return False, ""
+
+
+async def _auto_return_tv_to_grid(expected_until: float) -> None:
+    try:
+        delay = max(0.5, expected_until - time.time())
+        await asyncio.sleep(delay)
+        if tv_config.get("mode") == "focus" and not tv_config.get("focus_pinned") and tv_config.get("focus_until") == expected_until:
+            tv_config["mode"] = "grid"
+            tv_config["focused_pc_id"] = None
+            tv_config["focus_until"] = None
+            tv_config["focus_pinned"] = False
+            _save_json(TV_CONFIG_FILE, tv_config)
+            await broadcast_to_tvs({"type": "tv_config", "tv_config": tv_config})
+            await broadcast_tv_status_to_masters()
+    except asyncio.CancelledError:
+        return
+
+
+async def _apply_tv_config(
+    mode: str,
+    focused_pc_id: str | None = None,
+    hidden_pcs: list[str] | None = None,
+    fit_mode: str | None = None,
+    pinned: bool = False,
+) -> None:
+    global tv_focus_task
+    if tv_focus_task and not tv_focus_task.done():
+        tv_focus_task.cancel()
+        tv_focus_task = None
+
+    clean_mode = mode if mode in {"grid", "focus"} and focused_pc_id else "grid"
+    tv_config["mode"] = clean_mode
+    tv_config["focused_pc_id"] = focused_pc_id if clean_mode == "focus" else None
+    if hidden_pcs is not None:
+        tv_config["hidden_pcs"] = list(dict.fromkeys(hidden_pcs))
+    if fit_mode in {"contain", "cover"}:
+        tv_config["fit_mode"] = fit_mode
+
+    if clean_mode == "focus" and pinned:
+        tv_config["focus_pinned"] = True
+        tv_config["focus_until"] = None
+    elif clean_mode == "focus":
+        tv_config["focus_pinned"] = False
+        until = time.time() + TV_AUTO_RETURN_SECONDS
+        tv_config["focus_until"] = until
+        tv_focus_task = asyncio.create_task(_auto_return_tv_to_grid(until))
+    else:
+        tv_config["focus_pinned"] = False
+        tv_config["focus_until"] = None
+
+    _save_json(TV_CONFIG_FILE, tv_config)
+    await broadcast_to_tvs({"type": "tv_config", "tv_config": tv_config})
+    await broadcast_tv_status_to_masters()
+
+
+def require_session(request: Request, allowed_roles: set[str] | None = None) -> dict[str, Any]:
+    token = request.cookies.get(SESSION_COOKIE)
+    session = auth_manager.get_session(token)
+    if not session:
+        raise HTTPException(status_code=401, detail="Sesión no iniciada o expirada.")
+    if allowed_roles and session["role"] not in allowed_roles:
+        raise HTTPException(status_code=403, detail="No tienes permisos para esta acción.")
+    return session
+
+
+# ====== MODELOS ======
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+    device_id: str = ""
+
+
+class RegisterRequest(BaseModel):
+    username: str
+    password: str
+    display_name: str = ""
+    role: str = "client"
+
+
+class TVVerifyRequest(BaseModel):
+    code: str
+    name: str = ""
+
+
+class CreateTVKeyRequest(BaseModel):
+    tv_label: str = "TV"
+    ttl_minutes: int = 10
+    reusable: bool = False
+    custom_code: str = ""
+    screens_per_view: int = 0
+    pc_ids: list[str] = []
+
+
+class UpdateTVKeyRequest(BaseModel):
+    code: str | None = None
+    label: str | None = None
+    reusable: bool | None = None
+    screens_per_view: int | None = None
+    pc_ids: list[str] | None = None
+    revoked: bool | None = None
+
+
+class TVPreferencesRequest(BaseModel):
+    screens_per_view: int | None = None
+    fit_mode: str | None = None
+    show_pnl: bool | None = None
+    focus_timeout_sec: int | None = None
+
+
+class PCPnlRequest(BaseModel):
+    worker_user: str | None = None
+    pnl_url: str | None = None
+    pnl_urls: dict[str, str] | None = None
+    pnl_apis: list["PnlCompanyConfig"] | None = None
+    pnl_enabled: bool | None = None
+
+
+class SelfPnlApisRequest(BaseModel):
+    pc_id: str = ""
+    worker_user: str | None = None
+    pnl_enabled: bool = True
+    apis: list["PnlCompanyConfig"] = []
+
+
+class PnlCompanyConfig(BaseModel):
+    id: str = ""
+    name: str = "Empresa"
+    api_url: str = ""
+    api_key: str = ""
+
+
+class PnlApiConfigRequest(BaseModel):
+    companies: list[PnlCompanyConfig] | None = None
+    api_url: str = ""
+    api_key: str = ""
+    company1_name: str = "Empresa 1"
+    company2_name: str = "Empresa 2"
+    poll_interval: int = 15
+
+
+class TVConfigRequest(BaseModel):
+    mode: str = "grid"
+    focused_pc_id: str | None = None
+    hidden_pcs: list[str] = []
+    fit_mode: str | None = None
+    pinned: bool = False
+
+
+class MobileRegisterRequest(BaseModel):
+    pc_id: str
+    name: str
+    resolution: str = ""
+
+
+class CreatePCRequest(BaseModel):
+    name: str
+    ip: str = ""
+    pc_id: str = ""
+
+
+class RenamePCRequest(BaseModel):
+    name: str
+
+
+class CreateUserRequest(BaseModel):
+    username: str
+    password: str
+    display_name: str = ""
+    role: str = "client"
+
+
+class UpdateUserRequest(BaseModel):
+    role: str | None = None
+    password: str | None = None
+    display_name: str | None = None
+
+
+# ====== PÁGINAS HTML ======
+@app.get("/")
+async def home_page(thalix_session: str | None = Cookie(default=None)) -> Any:
+    session = auth_manager.get_session(thalix_session)
+    if session:
+        if session["role"] == "admin":
+            return RedirectResponse(url="/master", status_code=302)
+        if session["role"] == "tv":
+            return RedirectResponse(url="/tv", status_code=302)
+    return RedirectResponse(url="/login", status_code=302)
+
+
+@app.get("/tv")
+async def tv_page(
+    request: Request,
+    code: str | None = None,
+    thalix_session: str | None = Cookie(default=None),
+    thalix_tv_token: str | None = Cookie(default=None),
+) -> Any:
+    ok, _ = _is_tv_authorized(thalix_session, thalix_tv_token)
+    if ok:
+        return FileResponse(STATIC_DIR / "tv.html")
+    clean_code = _normalize_tv_code(code)
+    if clean_code:
+        client_ip = request.client.host if request.client else ""
+        tv_rec, raw_tok, _ = _redeem_one_time_tv_key(clean_code, client_ip=client_ip)
+        if tv_rec and raw_tok:
+            resp = RedirectResponse(url="/tv", status_code=302)
+            resp.set_cookie(
+                key=TV_TOKEN_COOKIE,
+                value=raw_tok,
+                httponly=True,
+                samesite="lax",
+                path="/",
+                max_age=365 * 24 * 3600,
+            )
+            await broadcast_tv_status_to_masters()
+            return resp
+    return FileResponse(STATIC_DIR / "tv_gate.html")
+
+
+@app.get("/tv/{code}")
+async def tv_page_with_code(code: str, request: Request) -> Any:
+    client_ip = request.client.host if request.client else ""
+    tv_rec, raw_tok, _ = _redeem_one_time_tv_key(code, client_ip=client_ip)
+    if tv_rec and raw_tok:
+        resp = RedirectResponse(url="/tv", status_code=302)
+        resp.set_cookie(
+            key=TV_TOKEN_COOKIE,
+            value=raw_tok,
+            httponly=True,
+            samesite="lax",
+            path="/",
+            max_age=365 * 24 * 3600,
+        )
+        await broadcast_tv_status_to_masters()
+        return resp
+    return FileResponse(STATIC_DIR / "tv_gate.html", status_code=403)
+
+
+@app.get("/mobile")
+async def mobile_page() -> Any:
+    return FileResponse(STATIC_DIR / "mobile.html")
+
+
+@app.get("/api/mobile/manifest.json")
+async def mobile_manifest() -> Any:
+    return FileResponse(STATIC_DIR / "mobile-manifest.json", media_type="application/manifest+json")
+
+
+@app.get("/login")
+async def login_page(thalix_session: str | None = Cookie(default=None)) -> Any:
+    session = auth_manager.get_session(thalix_session)
+    if session:
+        if session["role"] == "admin":
+            return RedirectResponse(url="/master", status_code=302)
+        if session["role"] == "tv":
+            return RedirectResponse(url="/tv", status_code=302)
+        return FileResponse(STATIC_DIR / "client_only.html")
+    return FileResponse(STATIC_DIR / "login.html")
+
+
+@app.get("/master")
+async def master_page(thalix_session: str | None = Cookie(default=None)) -> Any:
+    session = auth_manager.get_session(thalix_session)
+    if not session:
+        return RedirectResponse(url="/login", status_code=302)
+    if session["role"] != "admin":
+        return FileResponse(STATIC_DIR / "client_only.html", status_code=403)
+    return FileResponse(STATIC_DIR / "master.html")
+
+
+# ====== API INFO Y AUTENTICACIÓN ======
+@app.get("/api/health")
+async def api_health() -> JSONResponse:
+    return JSONResponse(
+        {
+            "ok": True,
+            "service": "Thalix Vision",
+            "version": "3.1.0",
+            "hostname": socket.gethostname(),
+            "lan_ips": get_lan_ips(),
+            "port": CURRENT_PORT,
+        }
+    )
+
+
+@app.get("/api/info")
+async def api_info(request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    ips = get_lan_ips()
+    code = str(tv_config.get("tv_code") or "")
+    return JSONResponse(
+        {
+            "lan_ips": ips,
+            "port": CURRENT_PORT,
+            "tv_code": code,
+            "tv_urls": [f"http://{ip}:{CURRENT_PORT}/tv" for ip in ips],
+            "tv_base_urls": [f"http://{ip}:{CURRENT_PORT}/tv" for ip in ips],
+            "mobile_urls": [f"http://{ip}:{CURRENT_PORT}/mobile" for ip in ips],
+            "master_urls": [f"http://{ip}:{CURRENT_PORT}/master" for ip in ips],
+            "online_count": sum(1 for p in pcs.values() if p.online),
+            "total_count": len(pcs),
+            "tv_connected": len(tv_clients),
+            "auto_return_seconds": TV_AUTO_RETURN_SECONDS,
+        }
+    )
+
+
+@app.get("/api/pcs")
+async def api_pcs(request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    return JSONResponse(
+        {"pcs": [p.to_public_dict(include_frame=False) for p in pcs.values()]}
+    )
+
+
+@app.post("/api/login")
+async def api_login(payload: LoginRequest, request: Request) -> JSONResponse:
+    client_ip = request.client.host if request.client else ""
+    session, err_msg, err_code = auth_manager.authenticate_strict(
+        payload.username,
+        payload.password,
+        device_id=payload.device_id,
+        client_ip=client_ip,
+    )
+    if not session:
+        raise HTTPException(
+            status_code=err_code,
+            detail=err_msg or "Usuario o contraseña incorrectos.",
+        )
+
+    resp = JSONResponse(
+        {
+            "ok": True,
+            "token": session["token"],
+            "user": {
+                "username": session["username"],
+                "display_name": session["display_name"],
+                "role": session["role"],
+                "is_default_password": session["is_default_password"],
+            },
+        }
+    )
+    max_age_val = 30 * 24 * 3600 if session["role"] == "tv" else 8 * 3600
+    resp.set_cookie(
+        key=SESSION_COOKIE,
+        value=session["token"],
+        httponly=True,
+        samesite="lax",
+        path="/",
+        max_age=max_age_val,
+    )
+    return resp
+
+
+@app.get("/auth/sso")
+async def auth_sso(token: str, next_url: str = "/master") -> RedirectResponse:
+    session = auth_manager.get_session(token)
+    if not session:
+        return RedirectResponse(url="/login", status_code=302)
+    if session["role"] == "tv":
+        safe_next = "/tv"
+    elif session["role"] != "admin":
+        safe_next = "/login"
+    else:
+        safe_next = next_url if next_url.startswith("/") else "/master"
+    resp = RedirectResponse(url=safe_next, status_code=302)
+    max_age_val = 30 * 24 * 3600 if session["role"] == "tv" else 8 * 3600
+    resp.set_cookie(
+        key=SESSION_COOKIE,
+        value=session["token"],
+        httponly=True,
+        samesite="lax",
+        path="/",
+        max_age=max_age_val,
+    )
+    return resp
+
+
+@app.post("/api/register")
+async def api_register(payload: RegisterRequest) -> JSONResponse:
+    role = "client"
+    ok, msg = auth_manager.create_user(payload.username, payload.password, payload.display_name, role)
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+
+    session = auth_manager.authenticate(payload.username, payload.password)
+    if not session:
+        raise HTTPException(status_code=500, detail="Error iniciando sesión tras el registro.")
+
+    resp = JSONResponse(
+        {
+            "ok": True,
+            "token": session["token"],
+            "user": {
+                "username": session["username"],
+                "display_name": session["display_name"],
+                "role": session["role"],
+                "is_default_password": session["is_default_password"],
+            },
+        }
+    )
+    max_age_val = 30 * 24 * 3600 if session["role"] == "tv" else 8 * 3600
+    resp.set_cookie(
+        key=SESSION_COOKIE,
+        value=session["token"],
+        httponly=True,
+        samesite="lax",
+        path="/",
+        max_age=max_age_val,
+    )
+    return resp
+
+
+@app.post("/api/logout")
+async def api_logout(request: Request) -> JSONResponse:
+    auth_manager.logout(request.cookies.get(SESSION_COOKIE))
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(SESSION_COOKIE, path="/")
+    return resp
+
+
+@app.get("/api/me")
+async def api_me(request: Request) -> JSONResponse:
+    session = require_session(request)
+    return JSONResponse(
+        {
+            "username": session["username"],
+            "display_name": session["display_name"],
+            "role": session["role"],
+            "is_default_password": session["is_default_password"],
+        }
+    )
+
+
+@app.get("/api/admin/local-token")
+async def api_admin_local_token(request: Request) -> JSONResponse:
+    session = require_session(request, {"admin"})
+    return JSONResponse({"ok": True, "token": session["token"]})
+
+
+# ====== API CONTROL DE TV Y EQUIPOS ======
+@app.post("/api/tv/verify")
+@app.post("/api/tv/pair")
+async def api_verify_tv_code(payload: TVVerifyRequest, request: Request) -> JSONResponse:
+    client_ip = request.client.host if request.client else ""
+    tv_rec, raw_tok, err = _redeem_one_time_tv_key(payload.code, tv_name=payload.name, client_ip=client_ip)
+    if not tv_rec or not raw_tok:
+        raise HTTPException(status_code=403, detail=err or "Clave de TV inválida o ya usada.")
+    await broadcast_tv_status_to_masters()
+    resp = JSONResponse({"ok": True, "tv_token": raw_tok, "tv": {"tv_id": tv_rec["tv_id"], "name": tv_rec["name"], "port": tv_rec["port"]}})
+    resp.set_cookie(
+        key=TV_TOKEN_COOKIE,
+        value=raw_tok,
+        httponly=True,
+        samesite="lax",
+        path="/",
+        max_age=365 * 24 * 3600,
+    )
+    return resp
+
+
+@app.get("/api/tv/keys")
+async def api_list_tv_keys(request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    now = time.time()
+    out = []
+    for k in tv_pairing_state["keys"]:
+        st = "pending"
+        if k.get("revoked"):
+            st = "revoked"
+        elif k.get("used") and not k.get("reusable"):
+            st = "used"
+        elif float(k.get("expires_at") or 0) <= now:
+            st = "expired"
+        elif k.get("reusable"):
+            st = "active"
+        out.append({
+            "id": k["id"],
+            "code": k["code"],
+            "label": k.get("label", "TV"),
+            "port": int(k.get("port") or CURRENT_PORT),
+            "reusable": bool(k.get("reusable", False)),
+            "use_count": int(k.get("use_count", 0)),
+            "screens_per_view": int(k.get("screens_per_view", 0)),
+            "pc_ids": list(k.get("pc_ids") or []),
+            "created_at": k.get("created_at"),
+            "expires_at": k.get("expires_at"),
+            "status": st,
+        })
+    return JSONResponse({"keys": out, "port": CURRENT_PORT})
+
+
+@app.post("/api/tv/keys")
+async def api_create_tv_key(payload: CreateTVKeyRequest, request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    try:
+        entry = _create_one_time_tv_key(
+            payload.tv_label,
+            ttl_seconds=int(payload.ttl_minutes) * 60,
+            reusable=payload.reusable,
+            custom_code=payload.custom_code,
+            screens_per_view=payload.screens_per_view,
+            pc_ids=payload.pc_ids,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    tv_config["tv_code"] = entry["code"]
+    _save_json(TV_CONFIG_FILE, tv_config)
+    await broadcast_tv_status_to_masters()
+    return JSONResponse(
+        {
+            "ok": True,
+            "key": {
+                "id": entry["id"],
+                "code": entry["code"],
+                "label": entry["label"],
+                "port": entry["port"],
+                "reusable": entry["reusable"],
+                "screens_per_view": entry["screens_per_view"],
+                "pc_ids": entry["pc_ids"],
+                "expires_at": entry["expires_at"],
+            },
+            "port": CURRENT_PORT,
+        }
+    )
+
+
+@app.patch("/api/tv/keys/{key_id}")
+async def api_update_tv_key(key_id: str, payload: UpdateTVKeyRequest, request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    target = next((k for k in tv_pairing_state["keys"] if k.get("id") == key_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="Clave de TV no encontrada.")
+    old_code = target.get("code")
+    if payload.code is not None and payload.code.strip():
+        try:
+            code_fmt = _format_tv_code(payload.code)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        target["code"] = code_fmt
+        target["code_hash"] = _hash_secret(_normalize_tv_code(code_fmt))
+    if payload.label is not None and payload.label.strip():
+        target["label"] = payload.label.strip()[:40]
+    if payload.reusable is not None:
+        target["reusable"] = bool(payload.reusable)
+        if target["reusable"]:
+            target["used"] = False
+    if payload.screens_per_view is not None:
+        target["screens_per_view"] = max(0, min(int(payload.screens_per_view), 16))
+    if payload.pc_ids is not None:
+        target["pc_ids"] = list(dict.fromkeys([str(x).strip().lower() for x in payload.pc_ids if str(x).strip()]))
+    if payload.revoked is not None:
+        target["revoked"] = bool(payload.revoked)
+
+    for tv in tv_pairing_state["tvs"].values():
+        if tv.get("key_id") == key_id:
+            tv["group_label"] = str(target.get("label") or tv.get("name") or "TV")
+            tv["screens_per_view"] = int(target.get("screens_per_view") or 0)
+            tv["pc_ids"] = list(target.get("pc_ids") or [])
+
+    if tv_config.get("tv_code") == old_code and target.get("code"):
+        tv_config["tv_code"] = target["code"]
+        _save_json(TV_CONFIG_FILE, tv_config)
+    _save_tv_pairing()
+    await broadcast_to_tvs({"type": "tv_session_sync"})
+    await broadcast_tv_status_to_masters()
+    return JSONResponse(
+        {
+            "ok": True,
+            "key": {
+                "id": target["id"],
+                "code": target["code"],
+                "label": target["label"],
+                "reusable": bool(target.get("reusable", False)),
+                "screens_per_view": int(target.get("screens_per_view", 0)),
+                "pc_ids": list(target.get("pc_ids") or []),
+                "revoked": bool(target.get("revoked", False)),
+            },
+        }
+    )
+
+
+@app.get("/api/tv/session")
+async def api_tv_session(request: Request) -> JSONResponse:
+    sess = auth_manager.get_session(request.cookies.get(SESSION_COOKIE))
+    tv_rec = _verify_tv_token(request.cookies.get(TV_TOKEN_COOKIE))
+    if tv_rec:
+        return JSONResponse(
+            {
+                "tv_id": tv_rec["tv_id"],
+                "name": tv_rec.get("name", "TV"),
+                "port": CURRENT_PORT,
+                "group_label": tv_rec.get("group_label", "TV"),
+                "screens_per_view": int(tv_rec.get("screens_per_view") or 0),
+                "pc_ids": list(tv_rec.get("pc_ids") or []),
+                "fit_mode": str(tv_rec.get("fit_mode") or tv_config.get("fit_mode", "contain")),
+                "show_pnl": bool(tv_rec.get("show_pnl", True)),
+                "focus_timeout_sec": int(tv_rec.get("focus_timeout_sec") or 15),
+                "key_id": str(tv_rec.get("key_id") or ""),
+            }
+        )
+    if sess and sess.get("role") == "admin":
+        return JSONResponse(
+            {
+                "tv_id": f"admin:{sess['username']}",
+                "name": "Vista Admin",
+                "port": CURRENT_PORT,
+                "group_label": "Admin",
+                "screens_per_view": 0,
+                "pc_ids": [],
+                "fit_mode": str(tv_config.get("fit_mode", "contain")),
+                "show_pnl": True,
+                "focus_timeout_sec": 15,
+                "key_id": "",
+            }
+        )
+    raise HTTPException(status_code=403, detail="TV no vinculada.")
+
+
+@app.post("/api/tv/preferences")
+async def api_tv_preferences(payload: TVPreferencesRequest, request: Request) -> JSONResponse:
+    sess = auth_manager.get_session(request.cookies.get(SESSION_COOKIE))
+    tv_rec = _verify_tv_token(request.cookies.get(TV_TOKEN_COOKIE))
+    if not tv_rec and not (sess and sess.get("role") == "admin"):
+        raise HTTPException(status_code=403, detail="TV no vinculada.")
+    if tv_rec:
+        if payload.screens_per_view is not None:
+            tv_rec["screens_per_view"] = max(0, min(int(payload.screens_per_view), 16))
+        if payload.fit_mode in {"contain", "cover"}:
+            tv_rec["fit_mode"] = payload.fit_mode
+        if payload.show_pnl is not None:
+            tv_rec["show_pnl"] = bool(payload.show_pnl)
+        if payload.focus_timeout_sec is not None:
+            tv_rec["focus_timeout_sec"] = max(15, min(int(payload.focus_timeout_sec), 600))
+        _save_tv_pairing()
+        return JSONResponse(
+            {
+                "ok": True,
+                "screens_per_view": int(tv_rec.get("screens_per_view") or 0),
+                "fit_mode": str(tv_rec.get("fit_mode") or "contain"),
+                "show_pnl": bool(tv_rec.get("show_pnl", True)),
+                "focus_timeout_sec": int(tv_rec.get("focus_timeout_sec") or 15),
+            }
+        )
+    return JSONResponse(
+        {
+            "ok": True,
+            "screens_per_view": max(0, min(int(payload.screens_per_view or 0), 16)),
+            "fit_mode": payload.fit_mode if payload.fit_mode in {"contain", "cover"} else tv_config.get("fit_mode", "contain"),
+            "show_pnl": True if payload.show_pnl is None else bool(payload.show_pnl),
+            "focus_timeout_sec": max(15, min(int(payload.focus_timeout_sec or 15), 600)),
+        }
+    )
+
+
+@app.post("/api/tv/logout")
+async def api_tv_logout() -> JSONResponse:
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(TV_TOKEN_COOKIE, path="/")
+    return resp
+
+
+@app.delete("/api/tv/keys/{key_id}")
+async def api_delete_tv_key(key_id: str, request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    for k in tv_pairing_state["keys"]:
+        if k.get("id") == key_id and not k.get("used"):
+            k["revoked"] = True
+            _save_tv_pairing()
+            return JSONResponse({"ok": True})
+    raise HTTPException(status_code=404, detail="Clave pendiente no encontrada.")
+
+
+@app.get("/api/tvs")
+async def api_list_tvs(request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    active_ids = {v.tv_id for v in tv_clients if not v.closed and v.tv_id}
+    tvs = []
+    for tv in tv_pairing_state["tvs"].values():
+        tvs.append({
+            "tv_id": tv["tv_id"],
+            "name": tv.get("name", "TV"),
+            "port": int(tv.get("port") or CURRENT_PORT),
+            "last_ip": tv.get("last_ip", ""),
+            "paired_at": tv.get("paired_at", 0),
+            "revoked": bool(tv.get("revoked", False)),
+            "online": tv["tv_id"] in active_ids,
+        })
+    return JSONResponse({"tvs": tvs, "tv_config": tv_config})
+
+
+@app.post("/api/tvs/{tv_id}/revoke")
+async def api_revoke_tv_device(tv_id: str, request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    tv = tv_pairing_state["tvs"].get(tv_id)
+    if not tv:
+        raise HTTPException(status_code=404, detail="TV no encontrada.")
+    tv["revoked"] = True
+    _save_tv_pairing()
+    for viewer in list(tv_clients):
+        if viewer.tv_id == tv_id:
+            viewer.closed = True
+            tv_clients.discard(viewer)
+            try:
+                await viewer.websocket.close(code=4403)
+            except Exception:
+                pass
+    await broadcast_tv_status_to_masters()
+    return JSONResponse({"ok": True})
+
+
+@app.post("/api/tv/regenerate-code")
+async def api_regenerate_tv_code(request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    entry = _create_one_time_tv_key("TV Principal")
+    tv_config["tv_code"] = entry["code"]
+    _save_json(TV_CONFIG_FILE, tv_config)
+    await broadcast_tv_status_to_masters()
+    ips = get_lan_ips()
+    return JSONResponse(
+        {
+            "ok": True,
+            "tv_code": entry["code"],
+            "tv_urls": [f"http://{ip}:{CURRENT_PORT}/tv" for ip in ips],
+            "tv_base_urls": [f"http://{ip}:{CURRENT_PORT}/tv" for ip in ips],
+        }
+    )
+
+
+@app.post("/api/tv/config")
+async def api_update_tv_config(payload: TVConfigRequest, request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    await _apply_tv_config(
+        mode=payload.mode,
+        focused_pc_id=payload.focused_pc_id,
+        hidden_pcs=payload.hidden_pcs,
+        fit_mode=payload.fit_mode,
+        pinned=payload.pinned,
+    )
+    return JSONResponse({"ok": True, "tv_config": tv_config})
+
+
+@app.post("/api/system/reset")
+async def api_system_reset(request: Request) -> JSONResponse:
+    """Reinicia equipos guardados, claves TV y cache PnL para comenzar desde cero."""
+    require_session(request, {"admin"})
+    global tv_focus_task
+    if tv_focus_task and not tv_focus_task.done():
+        tv_focus_task.cancel()
+        tv_focus_task = None
+
+    old_ids = list(pcs.keys())
+    for pid in old_ids:
+        st = pcs.pop(pid, None)
+        ws_obj = st.get("websocket") if isinstance(st, dict) else getattr(st, "websocket", None)
+        if ws_obj:
+            try:
+                await ws_obj.close()
+            except Exception:
+                pass
+    _persist_pcs_meta()
+
+    for viewer in list(tv_clients):
+        viewer.closed = True
+        try:
+            await viewer.websocket.close(code=4403)
+        except Exception:
+            pass
+    tv_clients.clear()
+
+    tv_pairing_state["keys"] = []
+    tv_pairing_state["tvs"] = {}
+    first_key = _create_one_time_tv_key("TV Principal")
+    tv_config["mode"] = "grid"
+    tv_config["focused_pc_id"] = None
+    tv_config["hidden_pcs"] = []
+    tv_config["focus_until"] = None
+    tv_config["focus_pinned"] = False
+    tv_config["tv_code"] = first_key["code"]
+    _save_json(TV_CONFIG_FILE, tv_config)
+    _save_tv_pairing()
+
+    pnl_company_cache.clear()
+    pnl_series_history.clear()
+    pnl_company_errors.clear()
+    pnl_last_fingerprints.clear()
+    _save_pnl_cache()
+
+    for pid in old_ids:
+        await broadcast_to_masters({"type": "pc_removed", "pc_id": pid, "tv_config": tv_config})
+    await broadcast_tv_status_to_masters()
+    return JSONResponse({"ok": True, "tv_code": tv_config["tv_code"]})
+
+
+@app.post("/api/pcs")
+async def api_add_pc(payload: CreatePCRequest, request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="El nombre es obligatorio.")
+
+    raw_id = payload.pc_id.strip().lower() or re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-")
+    if not raw_id:
+        raw_id = f"pc-{int(time.time())}"
+
+    if raw_id not in pcs:
+        pcs[raw_id] = PCState(
+            pc_id=raw_id,
+            name=name,
+            hostname=raw_id,
+            ip=payload.ip.strip(),
+            status="accepted",
+            online=False,
+        )
+    else:
+        pcs[raw_id].name = name
+        pcs[raw_id].status = "accepted"
+        if payload.ip.strip():
+            pcs[raw_id].ip = payload.ip.strip()
+
+    _persist_pcs_meta()
+    pc_dict = pcs[raw_id].to_public_dict(include_frame=False)
+    await broadcast_to_tvs({"type": "pc_status", "pc": pc_dict})
+    await broadcast_to_masters({"type": "pc_status", "pc": pc_dict})
+    await _notify_agent_status(raw_id)
+    return JSONResponse({"ok": True, "pc": pc_dict})
+
+
+@app.post("/api/pcs/{pc_id}/rename")
+async def api_rename_pc(pc_id: str, payload: RenamePCRequest, request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    new_name = payload.name.strip()
+    if not new_name:
+        raise HTTPException(status_code=400, detail="El nombre no puede estar vacío.")
+
+    if pc_id not in pcs:
+        pcs[pc_id] = PCState(pc_id=pc_id, name=new_name, hostname=pc_id, ip="", online=False)
+    else:
+        pcs[pc_id].name = new_name
+
+    _persist_pcs_meta()
+    pc_dict = pcs[pc_id].to_public_dict(include_frame=False)
+    await broadcast_to_tvs({"type": "pc_status", "pc": pc_dict})
+    await broadcast_to_masters({"type": "pc_status", "pc": pc_dict})
+    await _notify_agent_status(pc_id)
+    return JSONResponse({"ok": True, "pc_id": pc_id, "name": new_name})
+
+
+@app.get("/api/pcs/{pc_id}/pnl")
+async def api_get_pc_pnl(pc_id: str, request: Request) -> JSONResponse:
+    sess = auth_manager.get_session(request.cookies.get(SESSION_COOKIE))
+    tv_rec = _verify_tv_token(request.cookies.get(TV_TOKEN_COOKIE))
+    if not sess and not tv_rec:
+        raise HTTPException(status_code=401, detail="Sesión requerida.")
+    if pc_id not in pcs:
+        raise HTTPException(status_code=404, detail="Equipo no encontrado.")
+    return JSONResponse({"ok": True, "pc_id": pc_id, "pnl": _build_pc_pnl(pcs[pc_id])})
+
+
+@app.patch("/api/pcs/{pc_id}/pnl")
+async def api_update_pc_pnl(pc_id: str, payload: PCPnlRequest, request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    if pc_id not in pcs:
+        raise HTTPException(status_code=404, detail="Equipo no encontrado.")
+    st = pcs[pc_id]
+    if payload.worker_user is not None:
+        st.worker_user = payload.worker_user.strip()[:60]
+    if payload.pnl_url is not None:
+        st.pnl_url = payload.pnl_url.strip()[:300]
+    if payload.pnl_urls is not None:
+        st.pnl_urls = {
+            str(ck).strip(): str(cv).strip()[:400]
+            for ck, cv in payload.pnl_urls.items()
+            if str(ck).strip() and str(cv).strip()
+        }
+    if payload.pnl_apis is not None:
+        st.pnl_apis = _sanitize_own_pnl_apis(payload.pnl_apis)
+    if payload.pnl_enabled is not None:
+        st.pnl_enabled = bool(payload.pnl_enabled)
+    _persist_pcs_meta()
+    if any(str(c.get("api_url") or "").strip() for c in (pnl_api_config.get("companies") or [])) or st.pnl_url or st.pnl_urls or st.pnl_apis:
+        await _refresh_external_pnl_once(force_broadcast=True)
+    pc_dict = st.to_public_dict(include_frame=False)
+    await broadcast_to_tvs({"type": "pc_status", "pc": pc_dict})
+    await broadcast_to_masters({"type": "pc_status", "pc": pc_dict})
+    return JSONResponse({"ok": True, "pc_id": pc_id, "pnl": pc_dict["pnl"]})
+
+
+def _can_access_own_pc(session: dict[str, Any], pc_id: str, client_ip: str) -> bool:
+    if session.get("role") == "admin":
+        return True
+    pid = pc_id.strip().lower()
+    if not pid or pid not in pcs:
+        return True
+    st = pcs[pid]
+    sess_dev = str(session.get("device_id") or "").strip().lower()
+    sess_user = str(session.get("username") or "").strip().lower()
+    if sess_dev and pid == sess_dev:
+        return True
+    if sess_user and str(st.worker_user or "").strip().lower() == sess_user:
+        return True
+    if client_ip and str(st.ip or "").strip() == client_ip:
+        return True
+    return False
+
+
+@app.get("/api/my-device/pnl-apis")
+async def api_get_my_pnl_apis(request: Request, pc_id: str = "") -> JSONResponse:
+    session = require_session(request, {"admin", "client"})
+    client_ip = request.client.host if request.client else ""
+    pid = (pc_id or str(session.get("device_id") or "")).strip().lower()
+    if pid and not _can_access_own_pc(session, pid, client_ip):
+        raise HTTPException(status_code=403, detail="No puedes consultar las APIs de otro equipo.")
+    uname = str(session.get("username") or "").strip().lower()
+    st = pcs.get(pid) if pid else None
+    saved_u = user_pnl_apis.get(uname) if uname else None
+    if st and st.pnl_apis:
+        apis = list(st.pnl_apis)
+    elif isinstance(saved_u, dict) and isinstance(saved_u.get("apis"), list):
+        apis = list(saved_u["apis"])
+    else:
+        apis = []
+    worker_user = (
+        (st.worker_user if st and st.worker_user else "")
+        or (str(saved_u.get("worker_user") or "") if isinstance(saved_u, dict) else "")
+        or uname
+    )
+    pnl_enabled = (
+        bool(st.pnl_enabled)
+        if st is not None
+        else (bool(saved_u.get("pnl_enabled", True)) if isinstance(saved_u, dict) else True)
+    )
+    return JSONResponse({
+        "ok": True,
+        "pc_id": pid,
+        "worker_user": worker_user,
+        "pnl_enabled": pnl_enabled,
+        "apis": apis,
+        "pnl": _build_pc_pnl(st) if st else None,
+    })
+
+
+@app.post("/api/my-device/pnl-apis")
+async def api_set_my_pnl_apis(payload: SelfPnlApisRequest, request: Request) -> JSONResponse:
+    session = require_session(request, {"admin", "client"})
+    client_ip = request.client.host if request.client else ""
+    pid = (payload.pc_id or str(session.get("device_id") or "")).strip().lower()
+    if pid and not _can_access_own_pc(session, pid, client_ip):
+        raise HTTPException(status_code=403, detail="No puedes modificar las APIs de otro equipo.")
+    uname = str(session.get("username") or "").strip().lower()
+    clean_apis = _sanitize_own_pnl_apis(payload.apis)
+    w_user = (payload.worker_user if payload.worker_user is not None else uname).strip()[:60]
+    pnl_en = bool(payload.pnl_enabled)
+
+    if uname:
+        user_pnl_apis[uname] = {
+            "worker_user": w_user,
+            "pnl_enabled": pnl_en,
+            "apis": clean_apis,
+        }
+        _save_json(USER_PNL_APIS_FILE, user_pnl_apis)
+
+    updated_pcs: list[PCState] = []
+    if pid and pid in pcs:
+        st = pcs[pid]
+        st.pnl_apis = list(clean_apis)
+        st.pnl_enabled = pnl_en
+        if w_user:
+            st.worker_user = w_user
+        updated_pcs.append(st)
+    for st_other in pcs.values():
+        if st_other.pc_id != pid and uname and str(st_other.worker_user or "").strip().lower() == uname:
+            st_other.pnl_apis = list(clean_apis)
+            st_other.pnl_enabled = pnl_en
+            updated_pcs.append(st_other)
+
+    if updated_pcs:
+        _persist_pcs_meta()
+        await _refresh_external_pnl_once(force_broadcast=True)
+        for st_u in updated_pcs:
+            pc_dict = st_u.to_public_dict(include_frame=False)
+            await broadcast_to_tvs({"type": "pc_status", "pc": pc_dict})
+            await broadcast_to_masters({"type": "pc_status", "pc": pc_dict})
+
+    cur_st = pcs.get(pid) if pid else None
+    return JSONResponse({
+        "ok": True,
+        "pc_id": pid,
+        "apis": clean_apis,
+        "pnl": _build_pc_pnl(cur_st) if cur_st else None,
+    })
+
+
+@app.get("/api/pnl/config")
+async def api_get_pnl_config(request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    matched_total = sum(len(v) for v in pnl_company_cache.values())
+    return JSONResponse(
+        {
+            "ok": True,
+            "config": pnl_api_config,
+            "last_sync": pnl_last_sync,
+            "last_error": pnl_last_error,
+            "matched_count": matched_total,
+        }
+    )
+
+
+@app.post("/api/pnl/config")
+async def api_set_pnl_config(payload: PnlApiConfigRequest, request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    global pnl_api_config
+    if payload.companies is not None and len(payload.companies) > 0:
+        new_comps = []
+        for idx, c in enumerate(payload.companies[:12]):
+            cid = c.id.strip() or f"comp-{idx + 1}"
+            new_comps.append({
+                "id": cid,
+                "name": (c.name.strip() or f"Empresa {idx + 1}")[:30],
+                "api_url": c.api_url.strip()[:400],
+                "api_key": c.api_key.strip()[:250],
+            })
+        pnl_api_config = {
+            "poll_interval": max(2, min(int(payload.poll_interval or 3), 300)),
+            "companies": new_comps,
+        }
+    else:
+        pnl_api_config = {
+            "poll_interval": max(2, min(int(payload.poll_interval or 3), 300)),
+            "companies": [
+                {"id": "comp-1", "name": (payload.company1_name.strip() or "Empresa 1")[:30], "api_url": payload.api_url.strip()[:400], "api_key": payload.api_key.strip()[:250]},
+                {"id": "comp-2", "name": (payload.company2_name.strip() or "Empresa 2")[:30], "api_url": "", "api_key": ""},
+            ],
+        }
+    _save_json(PNL_API_FILE, pnl_api_config)
+
+    if any(c.get("api_url") for c in pnl_api_config["companies"]):
+        await _refresh_external_pnl_once(force_broadcast=True)
+    else:
+        pnl_company_cache.clear()
+        pnl_company_errors.clear()
+        _save_pnl_cache()
+        for pc in list(pcs.values()):
+            pc_dict = pc.to_public_dict(include_frame=False)
+            await broadcast_to_tvs({"type": "pc_status", "pc": pc_dict})
+            await broadcast_to_masters({"type": "pc_status", "pc": pc_dict})
+
+    matched_total = sum(len(v) for v in pnl_company_cache.values())
+    return JSONResponse(
+        {
+            "ok": True,
+            "config": pnl_api_config,
+            "last_sync": pnl_last_sync,
+            "last_error": pnl_last_error,
+            "matched_count": matched_total,
+        }
+    )
+
+
+@app.post("/api/pnl/push")
+async def api_push_pnl(request: Request) -> JSONResponse:
+    """Permite que Agencia Textil u otra app local envie datos PnL en tiempo real (con o sin internet)."""
+    client_host = request.client.host if request.client else ""
+    is_local = client_host in ("127.0.0.1", "::1", "localhost", "testclient")
+    if not is_local:
+        api_key_hdr = (request.headers.get("X-API-Key") or "").strip()
+        auth_hdr = (request.headers.get("Authorization") or "").strip()
+        bearer = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+        valid_keys = {str(c.get("api_key") or "").strip() for c in (pnl_api_config.get("companies") or []) if str(c.get("api_key") or "").strip()}
+        if not ((api_key_hdr and api_key_hdr in valid_keys) or (bearer and bearer in valid_keys)):
+            require_session(request, {"admin"})
+
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Payload JSON invalido.")
+
+    raw_data = body.get("data") if isinstance(body.get("data"), (dict, list)) else body
+    cid = str(body.get("company_id") or body.get("empresa") or "").strip()
+    cname = str(body.get("company_name") or body.get("nombre") or "").strip()
+    target_pc = str(body.get("pc_id") or "*").strip().lower() or "*"
+
+    comps = pnl_api_config.get("companies") or []
+    matched_comp = next((c for c in comps if c["id"].lower() == cid.lower() or (cname and c["name"].lower() == cname.lower())), None)
+    if matched_comp:
+        cid = matched_comp["id"]
+        cname = matched_comp["name"]
+    elif not cid:
+        cid = comps[0]["id"] if comps else "agencia"
+        cname = comps[0]["name"] if comps else "Agencia Textil"
+    elif not cname:
+        cname = cid
+
+    parsed = _parse_single_company_payload(raw_data, cname)
+    if not parsed:
+        raise HTTPException(status_code=400, detail="No se encontraron metricas PnL validas.")
+
+    bucket = pnl_company_cache.setdefault(cid, {})
+    if "__single__" in parsed:
+        single_val = parsed["__single__"]
+        if target_pc != "*":
+            k = f"pc:{target_pc}"
+            bucket[k] = _apply_realtime_history(cid, k, single_val)
+        elif pc_host_match := next((p for p in pcs.values() if (p.ip or "").strip() == client_host), None):
+            k = f"pc:{pc_host_match.pc_id.lower()}"
+            bucket[k] = _apply_realtime_history(cid, k, single_val)
+        else:
+            return JSONResponse({"ok": False, "detail": "Indica pc_id para aislar datos por trabajador."}, status_code=400)
+    else:
+        for wk, wval in parsed.items():
+            bucket[wk] = _apply_realtime_history(cid, wk, wval)
+    pnl_company_errors.pop(cid, None)
+    _save_pnl_cache()
+
+    for pc in list(pcs.values()):
+        pc_dict = pc.to_public_dict(include_frame=False)
+        pnl_last_fingerprints[pc.pc_id] = json.dumps(pc_dict.get("pnl"), sort_keys=True, separators=(",", ":"))
+        await broadcast_to_tvs({"type": "pc_status", "pc": pc_dict})
+        await broadcast_to_masters({"type": "pc_status", "pc": pc_dict})
+
+    return JSONResponse({"ok": True, "company_id": cid, "updated_keys": list(parsed.keys())})
+
+
+@app.post("/api/pcs/{pc_id}/accept")
+async def api_accept_pc(pc_id: str, request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    if pc_id not in pcs:
+        raise HTTPException(status_code=404, detail="Equipo no encontrado.")
+    raw_token = secrets.token_urlsafe(32)
+    pcs[pc_id].status = "accepted"
+    pcs[pc_id].device_token_hash = _hash_secret(raw_token)
+    _persist_pcs_meta()
+    pc_dict = pcs[pc_id].to_public_dict(include_frame=True)
+    await broadcast_to_tvs({"type": "pc_status", "pc": pc_dict})
+    await broadcast_to_masters({"type": "pc_status", "pc": pc_dict})
+    await _notify_agent_status(pc_id, new_token=raw_token)
+    return JSONResponse({"ok": True, "pc": pc_dict, "device_token": raw_token})
+
+
+@app.post("/api/devices/register-mobile")
+async def api_register_mobile_device(payload: MobileRegisterRequest, request: Request) -> JSONResponse:
+    session = require_session(request)
+    client_ip = request.client.host if request.client else ""
+    pid = payload.pc_id.strip().lower()
+    if not pid:
+        raise HTTPException(status_code=400, detail="Identificador de dispositivo obligatorio.")
+    existing = pcs.get(pid)
+    is_admin = session["role"] == "admin"
+    raw_token: str | None = None
+    if not existing:
+        status = "accepted" if is_admin else "pending"
+        tok_hash = ""
+        if status == "accepted":
+            raw_token = secrets.token_urlsafe(32)
+            tok_hash = _hash_secret(raw_token)
+        u_saved = user_pnl_apis.get(str(session.get("username") or "").strip().lower())
+        init_apis = list(u_saved.get("apis") or []) if isinstance(u_saved, dict) else []
+        init_en = bool(u_saved.get("pnl_enabled", True)) if isinstance(u_saved, dict) else True
+        pcs[pid] = PCState(
+            pc_id=pid,
+            name=payload.name.strip() or pid,
+            hostname=payload.name.strip() or pid,
+            ip=client_ip,
+            status=status,
+            device_type="mobile",
+            device_token_hash=tok_hash,
+            worker_user=str(session.get("username") or "").strip(),
+            pnl_apis=init_apis,
+            pnl_enabled=init_en,
+            resolution=payload.resolution,
+            online=False,
+        )
+    else:
+        existing.device_type = "mobile"
+        if client_ip:
+            existing.ip = client_ip
+        if not existing.worker_user:
+            existing.worker_user = str(session.get("username") or "").strip()
+        if payload.name.strip():
+            existing.name = payload.name.strip()
+        if is_admin:
+            existing.status = "accepted"
+        if existing.status == "accepted" and not existing.device_token_hash:
+            raw_token = secrets.token_urlsafe(32)
+            existing.device_token_hash = _hash_secret(raw_token)
+    _persist_pcs_meta()
+    pc_dict = pcs[pid].to_public_dict(include_frame=False)
+    await broadcast_to_masters({"type": "pc_status", "pc": pc_dict})
+    return JSONResponse({"ok": True, "status": pcs[pid].status, "pc": pc_dict, "device_token": raw_token})
+
+
+@app.post("/api/pcs/{pc_id}/reject")
+async def api_reject_pc(pc_id: str, request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    if pc_id not in pcs:
+        raise HTTPException(status_code=404, detail="Equipo no encontrado.")
+    pcs[pc_id].status = "rejected"
+    _persist_pcs_meta()
+    await _notify_agent_status(pc_id)
+    if pcs[pc_id].websocket:
+        try:
+            await pcs[pc_id].websocket.close(code=4403)
+        except Exception:
+            pass
+    await broadcast_to_tvs({"type": "pc_removed", "pc_id": pc_id, "tv_config": tv_config})
+    await broadcast_to_masters({"type": "pc_status", "pc": pcs[pc_id].to_public_dict(include_frame=False)})
+    return JSONResponse({"ok": True})
+
+
+@app.delete("/api/pcs/{pc_id}")
+async def api_delete_pc(pc_id: str, request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    if pc_id not in pcs:
+        raise HTTPException(status_code=404, detail="Equipo no encontrado.")
+    st = pcs.pop(pc_id)
+    if st.websocket:
+        try:
+            await st.websocket.close()
+        except Exception:
+            pass
+    if tv_config.get("focused_pc_id") == pc_id:
+        await _apply_tv_config("grid", None)
+    if pc_id in tv_config.get("hidden_pcs", []):
+        tv_config["hidden_pcs"] = [x for x in tv_config["hidden_pcs"] if x != pc_id]
+    _save_json(TV_CONFIG_FILE, tv_config)
+    _persist_pcs_meta()
+
+    await broadcast_to_tvs({"type": "pc_removed", "pc_id": pc_id, "tv_config": tv_config})
+    await broadcast_to_masters({"type": "pc_removed", "pc_id": pc_id, "tv_config": tv_config})
+    return JSONResponse({"ok": True})
+
+
+# ====== API GESTIÓN DE USUARIOS Y ROLES ======
+@app.get("/api/users")
+async def api_list_users(request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    return JSONResponse({"users": auth_manager.list_users()})
+
+
+@app.post("/api/users")
+async def api_create_user(payload: CreateUserRequest, request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    ok, msg = auth_manager.create_user(
+        payload.username, payload.password, payload.display_name, payload.role
+    )
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    return JSONResponse({"ok": True, "message": msg, "users": auth_manager.list_users()})
+
+
+@app.patch("/api/users/{username}")
+async def api_update_user(username: str, payload: UpdateUserRequest, request: Request) -> JSONResponse:
+    session = require_session(request)
+    is_admin = session["role"] == "admin"
+    is_self = session["username"] == username.strip().lower()
+
+    if not is_admin and not is_self:
+        raise HTTPException(status_code=403, detail="Solo el administrador puede editar otros usuarios.")
+    if not is_admin and payload.role is not None:
+        raise HTTPException(status_code=403, detail="No puedes cambiar tu propio rol.")
+
+    ok, msg = auth_manager.update_user(
+        username,
+        role=payload.role if is_admin else None,
+        password=payload.password,
+        display_name=payload.display_name,
+    )
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    return JSONResponse({"ok": True, "message": msg})
+
+
+@app.delete("/api/users/{username}")
+async def api_delete_user(username: str, request: Request) -> JSONResponse:
+    session = require_session(request, {"admin"})
+    ok, msg = auth_manager.delete_user(username, session["username"])
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    return JSONResponse({"ok": True, "message": msg, "users": auth_manager.list_users()})
+
+
+@app.post("/api/users/{username}/force-logout")
+async def api_force_logout_user(username: str, request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    removed = auth_manager.force_logout_user(username)
+    return JSONResponse({"ok": True, "removed": removed, "users": auth_manager.list_users()})
+
+
+# ====== WEBSOCKETS ======
+@app.websocket("/ws/tv")
+async def ws_tv(websocket: WebSocket) -> None:
+    session_token = websocket.cookies.get(SESSION_COOKIE)
+    tv_token_cookie = websocket.cookies.get(TV_TOKEN_COOKIE) or websocket.query_params.get("token")
+    ok, tv_id = _is_tv_authorized(session_token, tv_token_cookie)
+    if not ok:
+        await websocket.accept()
+        await websocket.close(code=4403)
+        return
+
+    await websocket.accept()
+    viewer = ViewerConnection(websocket, tv_id=tv_id)
+    tv_clients.add(viewer)
+    await broadcast_tv_status_to_masters()
+    sender_task = asyncio.create_task(viewer.sender_loop())
+    try:
+        init_payload = {
+            "type": "init",
+            "pcs": [p.to_public_dict(include_frame=True) for p in pcs.values() if p.status == "accepted"],
+            "tv_config": tv_config,
+        }
+        viewer.enqueue_control(json.dumps(init_payload))
+
+        # Canal ESTRICTAMENTE DE SOLO LECTURA: ignoramos cualquier comando de control desde la TV
+        while True:
+            raw_tv = await websocket.receive_text()
+            if raw_tv == "ping":
+                viewer.enqueue_control(json.dumps({"type": "pong"}))
+    except (WebSocketDisconnect, Exception):
+        pass
+    finally:
+        viewer.closed = True
+        sender_task.cancel()
+        tv_clients.discard(viewer)
+        await broadcast_tv_status_to_masters()
+
+
+@app.websocket("/ws/master")
+async def ws_master(websocket: WebSocket) -> None:
+    token = websocket.cookies.get(SESSION_COOKIE)
+    session = auth_manager.get_session(token)
+    if not session:
+        await websocket.accept()
+        await websocket.close(code=4401)
+        return
+    if session["role"] != "admin":
+        await websocket.accept()
+        await websocket.close(code=4403)
+        return
+
+    await websocket.accept()
+    viewer = ViewerConnection(websocket)
+    master_clients.add(viewer)
+    sender_task = asyncio.create_task(viewer.sender_loop())
+    try:
+        init_payload = {
+            "type": "init",
+            "pcs": [p.to_public_dict(include_frame=True) for p in pcs.values()],
+            "tv_connected": len(tv_clients),
+            "tv_config": tv_config,
+        }
+        viewer.enqueue_control(json.dumps(init_payload))
+
+        while True:
+            raw_tv = await websocket.receive_text()
+            if raw_tv and raw_tv != "ping":
+                try:
+                    tv_msg = json.loads(raw_tv)
+                    if tv_msg.get("type") == "set_tv_config":
+                        await _apply_tv_config(
+                            mode=str(tv_msg.get("mode") or "grid"),
+                            focused_pc_id=tv_msg.get("focused_pc_id"),
+                            hidden_pcs=tv_msg.get("hidden_pcs"),
+                            fit_mode=tv_msg.get("fit_mode"),
+                            pinned=bool(tv_msg.get("pinned", False)),
+                        )
+                except Exception:
+                    pass
+    except (WebSocketDisconnect, Exception):
+        pass
+    finally:
+        viewer.closed = True
+        sender_task.cancel()
+        master_clients.discard(viewer)
+
+
+@app.websocket("/ws/agent")
+async def ws_agent(websocket: WebSocket) -> None:
+    await websocket.accept()
+    pc_id: str | None = None
+    client_ip = websocket.client.host if websocket.client else ""
+
+    try:
+        while True:
+            raw_msg = await websocket.receive_text()
+            data = json.loads(raw_msg)
+            msg_type = data.get("type")
+
+            if msg_type == "register":
+                pc_id = str(data.get("pc_id") or data.get("hostname") or client_ip).lower()
+                default_name = str(data.get("name") or pc_id)
+                req_dev_type = "mobile" if data.get("device_type") == "mobile" else "pc"
+                supplied_token = str(data.get("device_token") or "")
+                existing = pcs.get(pc_id)
+                status = existing.status if existing else "pending"
+                if status == "rejected":
+                    try:
+                        await websocket.send_text(
+                            json.dumps(
+                                {
+                                    "type": "agent_status",
+                                    "status": "rejected",
+                                    "name": existing.name if existing and existing.name else default_name,
+                                }
+                            )
+                        )
+                    except Exception:
+                        pass
+                    await websocket.close(code=4403)
+                    return
+
+                # Si este equipo ya tiene device_token_hash asignado, validar token para evitar suplantación
+                if existing and existing.device_token_hash:
+                    if not supplied_token or not hmac.compare_digest(existing.device_token_hash, _hash_secret(supplied_token)):
+                        try:
+                            await websocket.send_text(
+                                json.dumps(
+                                    {
+                                        "type": "agent_status",
+                                        "status": "token_required",
+                                        "name": existing.name,
+                                    }
+                                )
+                            )
+                        except Exception:
+                            pass
+                        await websocket.close(code=4403)
+                        return
+
+                name = existing.name if existing and existing.name else default_name
+                hostname = str(data.get("hostname") or pc_id)
+                resolution = str(data.get("resolution") or "")
+                req_worker = str(data.get("worker_user") or "").strip()
+                worker_user = (existing.worker_user if existing and existing.worker_user else req_worker)
+                ex_pnl_url = existing.pnl_url if existing else ""
+                ex_pnl_urls = dict(existing.pnl_urls or {}) if existing else {}
+                ex_pnl_apis = list(existing.pnl_apis or []) if existing else []
+                ex_pnl_enabled = existing.pnl_enabled if existing else True
+                if not ex_pnl_apis and worker_user:
+                    u_saved = user_pnl_apis.get(worker_user.lower())
+                    if isinstance(u_saved, dict) and u_saved.get("apis"):
+                        ex_pnl_apis = list(u_saved.get("apis") or [])
+                        ex_pnl_enabled = bool(u_saved.get("pnl_enabled", True))
+
+                if existing and existing.websocket and existing.websocket is not websocket:
+                    try:
+                        await existing.websocket.close()
+                    except Exception:
+                        pass
+
+                state = PCState(
+                    pc_id=pc_id,
+                    name=name,
+                    hostname=hostname,
+                    ip=client_ip,
+                    status=status,
+                    device_type=existing.device_type if existing else req_dev_type,
+                    device_token_hash=existing.device_token_hash if existing else "",
+                    worker_user=worker_user,
+                    pnl_url=ex_pnl_url,
+                    pnl_urls=ex_pnl_urls,
+                    pnl_apis=ex_pnl_apis,
+                    pnl_enabled=ex_pnl_enabled,
+                    resolution=resolution,
+                    online=True,
+                    last_seen=time.time(),
+                    last_frame=existing.last_frame if existing else "",
+                    last_frame_format=existing.last_frame_format if existing else "jpeg",
+                    websocket=websocket,
+                )
+                pcs[pc_id] = state
+                _persist_pcs_meta()
+
+                await _notify_agent_status(pc_id)
+
+                payload = {"type": "pc_status", "pc": state.to_public_dict(include_frame=True)}
+                if status == "accepted":
+                    await broadcast_to_tvs(payload)
+                await broadcast_to_masters(payload)
+
+            elif msg_type == "rename_self" and pc_id and pc_id in pcs:
+                new_name = str(data.get("name") or "").strip()
+                if new_name:
+                    pcs[pc_id].name = new_name
+                    _persist_pcs_meta()
+                    payload = {
+                        "type": "pc_status",
+                        "pc": pcs[pc_id].to_public_dict(include_frame=False),
+                    }
+                    if pcs[pc_id].status == "accepted":
+                        await broadcast_to_tvs(payload)
+                    await broadcast_to_masters(payload)
+                    await _notify_agent_status(pc_id)
+
+            elif msg_type == "frame" and pc_id and pc_id in pcs:
+                frame_b64 = data.get("data", "")
+                if not frame_b64:
+                    continue
+                raw_fmt = str(data.get("format") or "jpeg").lower()
+                fmt = raw_fmt if raw_fmt in {"webp", "png", "jpeg"} else "jpeg"
+                state = pcs[pc_id]
+                state.last_frame = frame_b64
+                state.last_frame_format = fmt
+                state.last_seen = time.time()
+                state.online = True
+
+                payload = {
+                    "type": "frame",
+                    "pc_id": pc_id,
+                    "data": frame_b64,
+                    "format": fmt,
+                    "timestamp": state.last_seen,
+                }
+                if state.status == "accepted":
+                    await broadcast_to_tvs(payload)
+                await broadcast_to_masters(payload)
+
+            elif msg_type == "heartbeat" and pc_id and pc_id in pcs:
+                pcs[pc_id].last_seen = time.time()
+                pcs[pc_id].online = True
+    except (WebSocketDisconnect, Exception):
+        pass
+    finally:
+        if pc_id and pc_id in pcs and pcs[pc_id].websocket is websocket:
+            pcs[pc_id].online = False
+            pcs[pc_id].websocket = None
+            payload = {
+                "type": "pc_status",
+                "pc": pcs[pc_id].to_public_dict(include_frame=False),
+            }
+            await broadcast_to_tvs(payload)
+            await broadcast_to_masters(payload)
+
+
+if __name__ == "__main__":
+    import argparse
+    import os
+    import uvicorn
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=int(os.environ.get("THALIX_PORT", "8080")))
+    args, _ = parser.parse_known_args()
+
+    set_server_port(args.port)
+
+    if sys.stdout is None:
+        log_file = open(DATA_DIR / "server.log", "a", encoding="utf-8")
+        sys.stdout = log_file  # type: ignore[assignment]
+        sys.stderr = log_file  # type: ignore[assignment]
+
+    uvicorn.run(app, host="0.0.0.0", port=args.port, reload=False, log_config=None)

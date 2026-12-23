@@ -1,0 +1,32 @@
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers=(3, 0, 0, 0),
+    prodvers=(3, 0, 0, 0),
+    mask=0x3f,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0)
+  ),
+  kids=[
+    StringFileInfo(
+      [
+        StringTable(
+          '0C0A04B0',
+          [
+            StringStruct('CompanyName', 'Thalix'),
+            StringStruct('FileDescription', 'Thalix Vision - Monitoreo y Proyección en Red LAN'),
+            StringStruct('FileVersion', '3.0.0.0'),
+            StringStruct('InternalName', 'ThalixVision'),
+            StringStruct('LegalCopyright', 'Thalix'),
+            StringStruct('OriginalFilename', 'ThalixVision.exe'),
+            StringStruct('ProductName', 'Thalix Vision'),
+            StringStruct('ProductVersion', '3.0.0.0')
+          ]
+        )
+      ]
+    ),
+    VarFileInfo([VarStruct('Translation', [3082, 1200])])
+  ]
+)

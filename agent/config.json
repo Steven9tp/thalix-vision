@@ -1,0 +1,8 @@
+{
+  "server_ip": "127.0.0.1",
+  "server_port": 8080,
+  "pc_name": "",
+  "fps": 4,
+  "max_width": 960,
+  "jpeg_quality": 65
+}

@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Thalix Vision</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      min-height: 100dvh;
+      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      background: #08080a;
+      color: #ffffff;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+    [hidden] { display: none !important; }
+
+    .entry-bg {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      background:
+        radial-gradient(circle at 22% 18%, rgba(255, 255, 255, 0.1), transparent 44%),
+        radial-gradient(circle at 82% 76%, rgba(255, 255, 255, 0.05), transparent 48%),
+        linear-gradient(155deg, #060608 0%, #121216 55%, #070709 100%);
+    }
+    .entry-bg svg { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0.34; }
+
+    .entry-shell {
+      position: relative;
+      z-index: 1;
+      min-height: 100dvh;
+      padding: max(22px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) max(22px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 20px;
+    }
+
+    .entry-top {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .entry-top img {
+      width: 34px;
+      height: 34px;
+      object-fit: contain;
+    }
+    .entry-top span {
+      font-size: 1.05rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+
+    .entry-hero {
+      margin: auto 0 6px;
+      padding: 6px 4px;
+    }
+    .entry-hero h1 {
+      font-size: clamp(2rem, 8.5vw, 2.75rem);
+      font-weight: 800;
+      line-height: 1.06;
+      letter-spacing: -0.04em;
+      color: #ffffff;
+    }
+
+    .glass-card {
+      width: min(420px, 100%);
+      margin: 0 auto;
+      background: rgba(18, 18, 22, 0.9);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 26px;
+      padding: 22px 20px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+    }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+      gap: 10px;
+    }
+    .card-title { font-size: 1.24rem; font-weight: 800; letter-spacing: -0.02em; }
+    .step-badge {
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.1);
+      color: #e4e4e7;
+    }
+
+    .form-stack { display: flex; flex-direction: column; gap: 11px; }
+    .field-lbl {
+      display: block;
+      font-size: 0.72rem;
+      font-weight: 700;
+      color: #a1a1aa;
+      margin-bottom: 5px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .input-dark {
+      width: 100%;
+      padding: 13px 15px;
+      border-radius: 14px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.06);
+      color: #ffffff;
+      font-size: 0.95rem;
+      outline: none;
+    }
+    .input-dark:focus { border-color: #ffffff; background: rgba(255, 255, 255, 0.09); }
+    .row-2 { display: grid; grid-template-columns: 1fr 104px; gap: 10px; }
+
+    .check-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.86rem;
+      color: #d4d4d8;
+      margin: 2px 0;
+      cursor: pointer;
+    }
+    .check-row input { width: 17px; height: 17px; accent-color: #ffffff; }
+
+    .btn-pill-white {
+      width: 100%;
+      padding: 14px 18px;
+      border-radius: 999px;
+      border: 0;
+      background: #ffffff;
+      color: #111111;
+      font-size: 0.96rem;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .btn-pill-white:disabled { opacity: 0.55; }
+    .btn-pill-ghost {
+      width: 100%;
+      padding: 12px 14px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.05);
+      color: #ffffff;
+      font-size: 0.86rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-row { display: grid; grid-template-columns: 1fr 1.25fr; gap: 10px; }
+
+    .err-msg { min-height: 18px; font-size: 0.82rem; font-weight: 600; color: #fca5a5; text-align: center; }
+    .ok-msg { color: #e4e4e7; }
+
+    @media (min-width: 720px) and (orientation: landscape) {
+      .entry-shell { flex-direction: row; align-items: center; justify-content: center; gap: 42px; }
+      .entry-top { position: fixed; top: 20px; left: 24px; }
+      .entry-hero { margin: 0; max-width: 300px; }
+      .glass-card { margin: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="entry-bg" aria-hidden="true">
+    <svg viewBox="0 0 800 900" preserveAspectRatio="none">
+      <path d="M-80 180 C160 80, 420 290, 880 140" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="2"/>
+      <path d="M-80 420 C220 560, 510 310, 880 460" fill="none" stroke="rgba(255,255,255,0.09)" stroke-width="2"/>
+      <path d="M-80 720 C260 610, 540 820, 880 680" fill="none" stroke="rgba(255,255,255,0.11)" stroke-width="2"/>
+    </svg>
+  </div>
+
+  <main class="entry-shell">
+    <header class="entry-top">
+      <img src="file:///android_asset/thalix-logo.png" alt="Thalix Vision" />
+      <span>Thalix Vision</span>
+    </header>
+
+    <div class="entry-hero">
+      <h1>Thalix<br />Vision</h1>
+    </div>
+
+    <section class="glass-card" id="step-login">
+      <div class="card-head">
+        <h2 class="card-title">Iniciar Sesión</h2>
+        <span class="step-badge">1 / 2</span>
+      </div>
+      <form id="form-step-login" class="form-stack">
+        <div>
+          <label class="field-lbl" for="entry-user">Usuario</label>
+          <input id="entry-user" class="input-dark" type="text" autocomplete="username" placeholder="Usuario" required />
+        </div>
+        <div>
+          <label class="field-lbl" for="entry-pass">Contraseña</label>
+          <input id="entry-pass" class="input-dark" type="password" autocomplete="current-password" placeholder="Contraseña" required />
+        </div>
+        <label class="check-row">
+          <input id="entry-remember" type="checkbox" />
+          <span>Guardar credenciales</span>
+        </label>
+        <div id="login-step-err" class="err-msg"></div>
+        <button type="submit" class="btn-pill-white">Continuar →</button>
+      </form>
+    </section>
+
+    <section class="glass-card" id="step-server" hidden>
+      <div class="card-head">
+        <h2 class="card-title">Servidor</h2>
+        <span class="step-badge">2 / 2</span>
+      </div>
+      <form id="form-step-server" class="form-stack">
+        <div class="row-2">
+          <div>
+            <label class="field-lbl" for="entry-ip">Dirección IP</label>
+            <input id="entry-ip" class="input-dark" type="text" inputmode="decimal" placeholder="192.168.0.100" required />
+          </div>
+          <div>
+            <label class="field-lbl" for="entry-port">Puerto</label>
+            <input id="entry-port" class="input-dark" type="number" min="1024" max="65535" value="8080" required />
+          </div>
+        </div>
+        <button type="button" id="btn-scan-lan" class="btn-pill-ghost">Buscar en red</button>
+        <div id="server-step-err" class="err-msg"></div>
+        <div class="btn-row">
+          <button type="button" id="btn-back-login" class="btn-pill-ghost">Volver</button>
+          <button type="submit" id="btn-connect" class="btn-pill-white">Conectar →</button>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <script>
+    const stepLogin = document.getElementById("step-login");
+    const stepServer = document.getElementById("step-server");
+    const userEl = document.getElementById("entry-user");
+    const passEl = document.getElementById("entry-pass");
+    const remEl = document.getElementById("entry-remember");
+    const ipEl = document.getElementById("entry-ip");
+    const portEl = document.getElementById("entry-port");
+    const loginErr = document.getElementById("login-step-err");
+    const serverErr = document.getElementById("server-step-err");
+    const btnScan = document.getElementById("btn-scan-lan");
+    const btnConnect = document.getElementById("btn-connect");
+
+    function loadNativeState() {
+      try {
+        if (window.ThalixAndroidMobile && ThalixAndroidMobile.getSavedState) {
+          const st = JSON.parse(ThalixAndroidMobile.getSavedState() || "{}");
+          remEl.checked = !!st.remember;
+          if (st.remember) {
+            if (st.user) userEl.value = st.user;
+            if (st.pass) passEl.value = st.pass;
+            if (st.server_ip) ipEl.value = st.server_ip;
+          }
+          if (st.server_port) portEl.value = String(st.server_port);
+        }
+      } catch (_) {}
+    }
+
+    document.getElementById("form-step-login").addEventListener("submit", (e) => {
+      e.preventDefault();
+      loginErr.textContent = "";
+      const u = userEl.value.trim();
+      const p = passEl.value;
+      if (!u || !p) {
+        loginErr.textContent = "Completa usuario y contraseña.";
+        return;
+      }
+      stepLogin.hidden = true;
+      stepServer.hidden = false;
+      if (!ipEl.value.trim() && window.ThalixAndroidMobile && ThalixAndroidMobile.discoverServerForEntry) {
+        const port = parseInt(portEl.value || "8080", 10) || 8080;
+        ThalixAndroidMobile.discoverServerForEntry(port);
+      }
+    });
+
+    document.getElementById("btn-back-login").addEventListener("click", () => {
+      serverErr.textContent = "";
+      stepServer.hidden = true;
+      stepLogin.hidden = false;
+    });
+
+    btnScan.addEventListener("click", () => {
+      serverErr.classList.remove("ok-msg");
+      serverErr.textContent = "Buscando servidor en red...";
+      btnScan.disabled = true;
+      const port = parseInt(portEl.value || "8080", 10) || 8080;
+      if (window.ThalixAndroidMobile && ThalixAndroidMobile.discoverServerForEntry) {
+        ThalixAndroidMobile.discoverServerForEntry(port);
+      } else {
+        btnScan.disabled = false;
+        serverErr.textContent = "Ingresa la IP manualmente.";
+      }
+    });
+
+    document.getElementById("form-step-server").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const ip = ipEl.value.trim();
+      const port = parseInt(portEl.value || "8080", 10) || 8080;
+      if (!ip) {
+        serverErr.textContent = "Ingresa la IP del servidor.";
+        return;
+      }
+      serverErr.classList.add("ok-msg");
+      serverErr.textContent = "Verificando acceso...";
+      btnConnect.disabled = true;
+      if (window.ThalixAndroidMobile && ThalixAndroidMobile.savePrefsAndConnect) {
+        ThalixAndroidMobile.savePrefsAndConnect(ip, port, userEl.value.trim(), passEl.value, remEl.checked);
+      }
+    });
+
+    window.__thalixEntryDiscovered = function(foundIp) {
+      btnScan.disabled = false;
+      if (foundIp) {
+        ipEl.value = foundIp;
+        serverErr.classList.add("ok-msg");
+        serverErr.textContent = "Servidor encontrado: " + foundIp;
+      } else {
+        serverErr.classList.remove("ok-msg");
+        serverErr.textContent = "No se encontró automáticamente. Ingresa la IP.";
+      }
+    };
+
+    window.__thalixEntryError = function(msg, isAuthError) {
+      btnConnect.disabled = false;
+      if (isAuthError) {
+        serverErr.textContent = "";
+        stepServer.hidden = true;
+        stepLogin.hidden = false;
+        loginErr.textContent = msg || "Usuario o contraseña incorrectos.";
+      } else {
+        serverErr.classList.remove("ok-msg");
+        serverErr.textContent = msg || "No se pudo conectar al servidor.";
+      }
+    };
+
+    loadNativeState();
+  </script>
+</body>
+</html>

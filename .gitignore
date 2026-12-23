@@ -1,0 +1,22 @@
+__pycache__/
+*.py[cod]
+.venv/
+*.log
+
+# Intermedios de PyInstaller (se conservan los instaladores finales en dist/)
+build/ThalixVision/
+build/onedir/
+dist/ThalixVision/
+
+# Intermedios y rutas locales de Gradle / Android
+android_tv/.gradle/
+android_tv/build/
+android_tv/app/build/
+android_tv/local.properties
+android_mobile/.gradle/
+android_mobile/build/
+android_mobile/app/build/
+android_mobile/local.properties
+
+# Datos de ejecución local / sesiones
+server/data/

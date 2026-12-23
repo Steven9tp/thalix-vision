@@ -1,0 +1,350 @@
+package com.thalix.vision.tv
+
+import android.annotation.SuppressLint
+import android.app.AlertDialog
+import android.graphics.Color
+import android.graphics.Typeface
+import android.net.ConnectivityManager
+import android.os.Build
+import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.Socket
+import java.net.URL
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var webView: WebView
+    private lateinit var loadingOverlay: LinearLayout
+    private lateinit var statusText: TextView
+
+    private val prefs by lazy { getSharedPreferences("thalix_tv_prefs", MODE_PRIVATE) }
+    private val defaultPort = 8080
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        if (!prefs.getBoolean("remember_tv", false)) {
+            CookieManager.getInstance().removeAllCookies(null)
+            CookieManager.getInstance().flush()
+        }
+
+        val root = android.widget.FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#09090b"))
+        }
+
+        webView = WebView(this).apply {
+            setBackgroundColor(Color.parseColor("#09090b"))
+            isFocusable = true
+            isFocusableInTouchMode = true
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                mediaPlaybackRequiresUserGesture = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                useWideViewPort = true
+                loadWithOverviewMode = true
+            }
+            addJavascriptInterface(object {
+                @JavascriptInterface
+                fun openNetworkSetup() {
+                    runOnUiThread {
+                        showSetupDialog("Configura la IP y puerto del servidor Thalix Vision.")
+                    }
+                }
+
+                @JavascriptInterface
+                fun getRememberAccess(): Boolean = prefs.getBoolean("remember_tv", false)
+
+                @JavascriptInterface
+                fun setRememberAccess(remember: Boolean) {
+                    prefs.edit().putBoolean("remember_tv", remember).apply()
+                }
+            }, "ThalixAndroidTV")
+        }
+
+        val cookieMgr = CookieManager.getInstance()
+        cookieMgr.setAcceptCookie(true)
+        cookieMgr.setAcceptThirdPartyCookies(webView, true)
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                CookieManager.getInstance().flush()
+                loadingOverlay.visibility = View.GONE
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame == true) {
+                    runOnUiThread {
+                        showSetupDialog("No se pudo conectar al servidor. Verifica la IP o busca en la red.")
+                    }
+                }
+            }
+        }
+
+        loadingOverlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#09090b"))
+            val logoSize = (120 * resources.displayMetrics.density).toInt()
+            val logoView = ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_launcher)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                layoutParams = LinearLayout.LayoutParams(logoSize, logoSize).apply {
+                    bottomMargin = (18 * resources.displayMetrics.density).toInt()
+                }
+            }
+            val brandText = TextView(this@MainActivity).apply {
+                text = "Thalix Vision"
+                setTextColor(Color.WHITE)
+                textSize = 26f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setPadding(16, 0, 16, 20)
+            }
+            val prog = ProgressBar(this@MainActivity).apply {
+                isIndeterminate = true
+            }
+            statusText = TextView(this@MainActivity).apply {
+                text = "Buscando servidor Thalix Vision..."
+                setTextColor(Color.parseColor("#a1a1aa"))
+                textSize = 16f
+                gravity = Gravity.CENTER
+                setPadding(32, 18, 32, 16)
+            }
+            addView(logoView)
+            addView(brandText)
+            addView(prog)
+            addView(statusText)
+        }
+
+        root.addView(webView)
+        root.addView(loadingOverlay)
+        setContentView(root)
+        enableFullscreen()
+
+        connectOrDiscover()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) enableFullscreen()
+    }
+
+    private fun enableFullscreen() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.insetsController?.let { ctrl ->
+                ctrl.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                ctrl.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                )
+        }
+    }
+
+    private fun connectOrDiscover() {
+        loadingOverlay.visibility = View.VISIBLE
+        statusText.text = "Conectando con Thalix Vision..."
+        val savedIp = prefs.getString("server_ip", "")?.trim().orEmpty()
+        val savedPort = prefs.getInt("server_port", defaultPort)
+
+        Thread {
+            if (savedIp.isNotEmpty() && isThalixServerAlive(savedIp, savedPort)) {
+                openServer(savedIp, savedPort)
+                return@Thread
+            }
+            runOnUiThread { statusText.text = "Buscando PC Servidor en la red local..." }
+            val discovered = discoverLanServer(savedPort)
+            if (discovered != null) {
+                prefs.edit().putString("server_ip", discovered).putInt("server_port", savedPort).apply()
+                openServer(discovered, savedPort)
+            } else {
+                runOnUiThread {
+                    loadingOverlay.visibility = View.GONE
+                    showSetupDialog("No se encontró un servidor Thalix Vision activo automáticamente.")
+                }
+            }
+        }.start()
+    }
+
+    private fun openServer(ip: String, port: Int) {
+        val url = "http://$ip:$port/tv"
+        runOnUiThread {
+            webView.loadUrl(url)
+            webView.requestFocus()
+        }
+    }
+
+    private fun isThalixServerAlive(ip: String, port: Int): Boolean {
+        return try {
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress(ip, port), 350)
+            }
+            val conn = (URL("http://$ip:$port/api/health").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 600
+                readTimeout = 600
+                requestMethod = "GET"
+            }
+            if (conn.responseCode == 200) {
+                val body = conn.inputStream.bufferedReader().readText()
+                val json = JSONObject(body)
+                json.optBoolean("ok", false) && json.optString("service") == "Thalix Vision"
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun getLocalPrefix(): String? {
+        try {
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+            while (interfaces.hasMoreElements()) {
+                val iface = interfaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val ip = addr.hostAddress ?: continue
+                        if (!ip.startsWith("169.254.")) {
+                            val parts = ip.split(".")
+                            if (parts.size == 4) {
+                                return "${parts[0]}.${parts[1]}.${parts[2]}"
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return null
+    }
+
+    private fun discoverLanServer(port: Int): String? {
+        val prefix = getLocalPrefix() ?: return null
+        val pool = Executors.newFixedThreadPool(48)
+        val futures = mutableListOf<Future<String?>>()
+        for (i in 1..254) {
+            val candidate = "$prefix.$i"
+            futures.add(pool.submit<String?> {
+                if (isThalixServerAlive(candidate, port)) candidate else null
+            })
+        }
+        var foundIp: String? = null
+        for (f in futures) {
+            val res = try { f.get() } catch (_: Exception) { null }
+            if (res != null) {
+                foundIp = res
+                break
+            }
+        }
+        pool.shutdownNow()
+        return foundIp
+    }
+
+    private fun showSetupDialog(message: String) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 28, 48, 12)
+        }
+        val msgView = TextView(this).apply {
+            text = message
+            textSize = 14f
+            setPadding(0, 0, 0, 20)
+        }
+        val ipInput = EditText(this).apply {
+            hint = "IP del Servidor (ej: 192.168.0.109)"
+            setText(prefs.getString("server_ip", ""))
+            setSingleLine(true)
+        }
+        val portInput = EditText(this).apply {
+            hint = "Puerto (ej: 8080)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(prefs.getInt("server_port", defaultPort).toString())
+            setSingleLine(true)
+        }
+        box.addView(msgView)
+        box.addView(ipInput)
+        box.addView(portInput)
+
+        AlertDialog.Builder(this)
+            .setTitle("Thalix Vision TV — Servidor")
+            .setView(box)
+            .setPositiveButton("Conectar") { _, _ ->
+                val ip = ipInput.text.toString().trim()
+                val port = portInput.text.toString().trim().toIntOrNull() ?: defaultPort
+                if (ip.isNotEmpty()) {
+                    prefs.edit().putString("server_ip", ip).putInt("server_port", port).apply()
+                    loadingOverlay.visibility = View.VISIBLE
+                    statusText.text = "Conectando a $ip:$port..."
+                    openServer(ip, port)
+                }
+            }
+            .setNeutralButton("Buscar en red") { _, _ ->
+                prefs.edit().remove("server_ip").apply()
+                connectOrDiscover()
+            }
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_SETTINGS) {
+            webView.evaluateJavascript("window.__thalixToggleTvDrawer && window.__thalixToggleTvDrawer();", null)
+            return true
+        }
+        if (keyCode == KeyEvent.KEYCODE_BACK && event?.isLongPress == true) {
+            showSetupDialog("Configura la IP y puerto de la PC Servidor Principal.")
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onDestroy() {
+        CookieManager.getInstance().flush()
+        super.onDestroy()
+    }
+}

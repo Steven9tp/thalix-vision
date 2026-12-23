@@ -1,0 +1,1 @@
+# ProGuard Thalix Vision Movil

@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Thalix Vision — Iniciar Sesión</title>
+  <link rel="icon" type="image/png" href="/static/thalix-logo.png" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    [hidden] { display: none !important; }
+    body {
+      font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+      background: #070709;
+      color: #ffffff;
+      width: 100%;
+      min-height: 100vh;
+      display: flex;
+      align-items: stretch;
+      justify-content: stretch;
+      padding: 0;
+      position: relative;
+      overflow: hidden;
+    }
+    .wave-bg {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      opacity: 0.92;
+      background:
+        radial-gradient(circle at 24% 46%, rgba(255, 255, 255, 0.08), transparent 48%),
+        radial-gradient(circle at 75% 20%, rgba(255, 255, 255, 0.04), transparent 44%),
+        linear-gradient(135deg, #050507 0%, #0d0d11 50%, #060608 100%);
+    }
+    .wave-bg svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .auth-shell {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      min-height: 100vh;
+      max-width: 940px;
+      margin: 0 auto;
+      background: transparent;
+      border: none;
+      border-radius: 0;
+      backdrop-filter: none;
+      display: grid;
+      grid-template-columns: 0.95fr 1.05fr;
+      align-items: center;
+      padding: 20px 26px;
+      gap: 20px;
+      box-shadow: none;
+    }
+    .auth-brand-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 18px;
+      gap: 12px;
+      text-align: center;
+    }
+    .auth-logo {
+      width: 122px;
+      height: 122px;
+      object-fit: contain;
+      filter: drop-shadow(0 14px 32px rgba(0, 0, 0, 0.65));
+    }
+    .auth-brand-name {
+      font-size: 1.65rem;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      color: #ffffff;
+    }
+    .auth-form-col {
+      background: rgba(13, 13, 16, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      margin: 0;
+      border-radius: 22px;
+      backdrop-filter: blur(22px);
+      min-height: 430px;
+      padding: 32px 30px;
+      align-self: center;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 14px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    }
+    .pass-wrap { position: relative; display: flex; align-items: center; }
+    .pass-wrap .dark-input { padding-right: 42px; }
+    .pass-eye {
+      position: absolute; right: 10px; top: 50%; transform: translateY(-50%);
+      background: none; border: none; color: #a1a1aa; cursor: pointer;
+      width: 28px; height: 28px; display: flex; align-items: center; justify-content: center;
+    }
+    .pass-eye:hover { color: #ffffff; }
+    .auth-title {
+      font-size: 1.65rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: #ffffff;
+    }
+    .auth-sub-switch {
+      font-size: 0.84rem;
+      color: #a1a1aa;
+      margin-top: -8px;
+    }
+    .auth-link {
+      background: none;
+      border: none;
+      color: #ffffff;
+      font-weight: 700;
+      font-size: 0.84rem;
+      text-decoration: underline;
+      cursor: pointer;
+      padding: 0;
+    }
+    .auth-form {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .dark-input {
+      width: 100%;
+      height: 44px;
+      padding: 0 15px;
+      border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.04);
+      color: #ffffff;
+      font-size: 0.92rem;
+      outline: none;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .dark-input::placeholder { color: #71717a; }
+    .dark-input:focus {
+      border-color: rgba(255, 255, 255, 0.55);
+      background: rgba(255, 255, 255, 0.07);
+    }
+    input.dark-input:-webkit-autofill,
+    input.dark-input:-webkit-autofill:hover,
+    input.dark-input:-webkit-autofill:focus {
+      -webkit-box-shadow: 0 0 0 1000px #151519 inset;
+      -webkit-text-fill-color: #ffffff;
+      caret-color: #ffffff;
+      transition: background-color 5000s ease-in-out 0s;
+    }
+    .remember-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 0.82rem;
+      color: #d4d4d8;
+    }
+    .remember-lbl {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .remember-lbl input {
+      width: 15px;
+      height: 15px;
+      accent-color: #ffffff;
+    }
+    .btn-white {
+      height: 46px;
+      border-radius: 12px;
+      border: none;
+      background: #ffffff;
+      color: #09090b;
+      font-size: 0.95rem;
+      font-weight: 800;
+      cursor: pointer;
+      transition: opacity 0.15s ease;
+      margin-top: 4px;
+    }
+    .btn-white:hover { opacity: 0.92; }
+    .btn-white:disabled { opacity: 0.55; cursor: wait; }
+    .auth-err {
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid rgba(239, 68, 68, 0.4);
+      color: #fca5a5;
+      padding: 9px 12px;
+      border-radius: 10px;
+      font-size: 0.82rem;
+      font-weight: 600;
+    }
+    .auth-footer {
+      text-align: center;
+      font-size: 0.72rem;
+      color: #71717a;
+      margin-top: 6px;
+    }
+    @media (max-width: 780px) {
+      body { overflow-y: auto; }
+      .auth-shell {
+        grid-template-columns: 1fr;
+        padding: 18px;
+        min-height: 100dvh;
+      }
+      .auth-brand-col {
+        padding: 18px 16px 4px;
+      }
+      .auth-logo { width: 84px; height: 84px; }
+      .auth-brand-name { font-size: 1.4rem; }
+      .auth-form-col {
+        padding: 26px 22px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="wave-bg" aria-hidden="true">
+    <svg viewBox="0 0 1440 900" preserveAspectRatio="none">
+      <defs>
+        <linearGradient id="tvWave1" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#27272e" stop-opacity="0.65"/>
+          <stop offset="50%" stop-color="#141418" stop-opacity="0.25"/>
+          <stop offset="100%" stop-color="#2a2a32" stop-opacity="0.55"/>
+        </linearGradient>
+        <linearGradient id="tvWave2" x1="100%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stop-color="#222228" stop-opacity="0.55"/>
+          <stop offset="100%" stop-color="#0b0b0e" stop-opacity="0.1"/>
+        </linearGradient>
+      </defs>
+      <path d="M-120,760 C220,560 480,860 920,540 C1180,350 1340,420 1560,260 L1560,960 L-120,960 Z" fill="url(#tvWave1)"/>
+      <path d="M-120,540 C260,310 560,640 980,350 C1220,180 1360,250 1560,120 L1560,520 C1300,660 1040,560 720,720 C380,880 140,700 -120,820 Z" fill="url(#tvWave2)"/>
+      <path d="M-120,240 C260,60 580,340 1020,110 C1240,-10 1380,90 1560,20" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="2"/>
+      <path d="M-120,620 C240,440 540,740 960,480 C1200,330 1360,410 1560,300" fill="none" stroke="rgba(255,255,255,0.07)" stroke-width="2"/>
+    </svg>
+  </div>
+
+  <main class="auth-shell">
+    <section class="auth-brand-col">
+      <img src="/static/thalix-logo.png" alt="Thalix Vision" class="auth-logo" />
+      <div class="auth-brand-name">Thalix Vision</div>
+    </section>
+
+    <section class="auth-form-col">
+      <div id="login-box">
+        <h1 class="auth-title">Iniciar Sesión</h1>
+        <p class="auth-sub-switch" style="margin-top:6px;margin-bottom:16px;">
+          ¿Aún no tienes cuenta? <button id="btn-to-reg" type="button" class="auth-link">Crear cuenta</button>
+        </p>
+        <form id="login-form" class="auth-form" autocomplete="off">
+          <input id="username" class="dark-input" type="text" placeholder="Usuario" required />
+          <div class="pass-wrap">
+            <input id="password" class="dark-input" type="password" placeholder="Contraseña" required />
+            <button type="button" class="pass-eye" id="btn-toggle-pass" aria-label="Mostrar contraseña">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+          <div class="remember-row">
+            <label class="remember-lbl">
+              <input id="login-remember" type="checkbox" />
+              <span>Guardar credenciales</span>
+            </label>
+          </div>
+          <div id="login-error" class="auth-err" hidden></div>
+          <button type="submit" class="btn-white" id="btn-login">Ingresar</button>
+        </form>
+      </div>
+
+      <div id="register-box" hidden>
+        <h1 class="auth-title">Crear cuenta</h1>
+        <p class="auth-sub-switch" style="margin-top:6px;margin-bottom:16px;">
+          ¿Ya tienes cuenta? <button id="btn-to-login" type="button" class="auth-link">Iniciar Sesión</button>
+        </p>
+        <form id="register-form" class="auth-form" autocomplete="off">
+          <input id="reg-display" class="dark-input" type="text" placeholder="Nombre visible" required />
+          <input id="reg-username" class="dark-input" type="text" placeholder="Usuario" required />
+          <input id="reg-password" class="dark-input" type="password" placeholder="Contraseña (mín. 4 caracteres)" required />
+          <div id="reg-error" class="auth-err" hidden></div>
+          <button type="submit" class="btn-white" id="btn-register">Crear cuenta</button>
+        </form>
+      </div>
+
+      <div class="auth-footer">© 2026 Thalix Vision · Todos los derechos reservados</div>
+    </section>
+  </main>
+
+  <script>
+    const loginBox = document.getElementById("login-box");
+    const registerBox = document.getElementById("register-box");
+    const loginForm = document.getElementById("login-form");
+    const registerForm = document.getElementById("register-form");
+    const errEl = document.getElementById("login-error");
+    const btnEl = document.getElementById("btn-login");
+    const regErrEl = document.getElementById("reg-error");
+    const btnRegEl = document.getElementById("btn-register");
+    const userInp = document.getElementById("username");
+    const passInp = document.getElementById("password");
+    const remChk = document.getElementById("login-remember");
+    document.getElementById("btn-toggle-pass").addEventListener("click", () => {
+      passInp.type = passInp.type === "password" ? "text" : "password";
+    });
+
+    try {
+      const saved = JSON.parse(localStorage.getItem("thalix_web_creds") || "null");
+      if (saved && saved.remember) {
+        userInp.value = saved.u || "";
+        passInp.value = saved.p || "";
+        remChk.checked = true;
+      }
+    } catch {}
+
+    document.getElementById("btn-to-reg").addEventListener("click", () => {
+      loginBox.hidden = true;
+      registerBox.hidden = false;
+    });
+    document.getElementById("btn-to-login").addEventListener("click", () => {
+      registerBox.hidden = true;
+      loginBox.hidden = false;
+    });
+
+    loginForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      errEl.hidden = true;
+      btnEl.disabled = true;
+      btnEl.textContent = "Verificando...";
+
+      const username = userInp.value.trim();
+      const password = passInp.value;
+
+      try {
+        let devId = "";
+        try {
+          devId = localStorage.getItem("thalix_device_id") || "";
+          if (!devId) {
+            devId = "web-" + Math.random().toString(36).slice(2, 10);
+            localStorage.setItem("thalix_device_id", devId);
+          }
+          if (remChk.checked) {
+            localStorage.setItem("thalix_web_creds", JSON.stringify({ remember: true, u: username, p: password }));
+          } else {
+            localStorage.removeItem("thalix_web_creds");
+          }
+        } catch {}
+
+        const res = await fetch("/api/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password, device_id: devId }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          errEl.textContent = data.detail || "Usuario o contraseña incorrectos.";
+          errEl.hidden = false;
+          return;
+        }
+        if (data.user && data.user.role === "admin") {
+          window.location.href = "/master";
+        } else if (data.user && data.user.role === "tv") {
+          window.location.href = "/tv";
+        } else {
+          errEl.textContent = "Cuenta Cliente activa. Usa la app de escritorio o móvil para transmitir.";
+          errEl.hidden = false;
+        }
+      } catch {
+        errEl.textContent = "No se pudo conectar con el servidor.";
+        errEl.hidden = false;
+      } finally {
+        btnEl.disabled = false;
+        btnEl.textContent = "Ingresar";
+      }
+    });
+
+    registerForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      regErrEl.hidden = true;
+      btnRegEl.disabled = true;
+      btnRegEl.textContent = "Creando cuenta...";
+
+      const username = document.getElementById("reg-username").value.trim();
+      const display_name = document.getElementById("reg-display").value.trim();
+      const password = document.getElementById("reg-password").value;
+
+      try {
+        const res = await fetch("/api/register", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, display_name, password, role: "client" }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          regErrEl.textContent = data.detail || "No se pudo registrar.";
+          regErrEl.hidden = false;
+          return;
+        }
+        registerBox.hidden = true;
+        loginBox.hidden = false;
+        userInp.value = username;
+      } catch {
+        regErrEl.textContent = "No se pudo conectar con el servidor.";
+        regErrEl.hidden = false;
+      } finally {
+        btnRegEl.disabled = false;
+        btnRegEl.textContent = "Crear cuenta";
+      }
+    });
+  </script>
+</body>
+</html>

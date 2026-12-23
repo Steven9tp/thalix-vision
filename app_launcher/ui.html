@@ -1,0 +1,1075 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Thalix Vision</title>
+  <link rel="icon" type="image/png" href="/static/thalix-logo.png" />
+  <link rel="stylesheet" href="/static/styles.css?v=17" />
+  <style>
+    [hidden] { display: none !important; }
+    body { background: #f5f5f7; min-height: 100vh; margin: 0; }
+
+    /* ================= LOGIN OSCURO FULL-BLEED THALIX ================= */
+    .dark-login-wrap {
+      width: 100%;
+      min-height: 100vh;
+      background: #070709;
+      color: #ffffff;
+      display: flex;
+      align-items: stretch;
+      justify-content: stretch;
+      padding: 0;
+      position: relative;
+      overflow: hidden;
+    }
+    .wave-bg {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      opacity: 0.92;
+      background:
+        radial-gradient(circle at 24% 46%, rgba(255, 255, 255, 0.08), transparent 48%),
+        radial-gradient(circle at 75% 20%, rgba(255, 255, 255, 0.04), transparent 44%),
+        linear-gradient(135deg, #050507 0%, #0d0d11 50%, #060608 100%);
+    }
+    .wave-bg svg { width: 100%; height: 100%; display: block; }
+    .auth-shell {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      min-height: 100vh;
+      max-width: 940px;
+      margin: 0 auto;
+      background: transparent;
+      border: none;
+      border-radius: 0;
+      backdrop-filter: none;
+      display: grid;
+      grid-template-columns: 0.95fr 1.05fr;
+      align-items: center;
+      padding: 20px 26px;
+      gap: 20px;
+      box-shadow: none;
+    }
+    .auth-brand-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 18px;
+      gap: 12px;
+      text-align: center;
+    }
+    .auth-logo {
+      width: 122px;
+      height: 122px;
+      object-fit: contain;
+      filter: drop-shadow(0 14px 32px rgba(0, 0, 0, 0.65));
+    }
+    .auth-brand-name { font-size: 1.65rem; font-weight: 800; letter-spacing: -0.03em; color: #ffffff; }
+    .auth-form-col {
+      background: rgba(13, 13, 16, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      margin: 0;
+      border-radius: 22px;
+      backdrop-filter: blur(22px);
+      min-height: 430px;
+      padding: 32px 30px;
+      align-self: center;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 14px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    }
+    .pass-wrap { position: relative; display: flex; align-items: center; }
+    .pass-wrap .dark-input { padding-right: 42px; }
+    .pass-eye {
+      position: absolute; right: 10px; top: 50%; transform: translateY(-50%);
+      background: none; border: none; color: #a1a1aa; cursor: pointer;
+      width: 28px; height: 28px; display: flex; align-items: center; justify-content: center;
+    }
+    .pass-eye:hover { color: #ffffff; }
+    .auth-title { font-size: 1.6rem; font-weight: 800; letter-spacing: -0.02em; color: #ffffff; }
+    .auth-sub-switch { font-size: 0.84rem; color: #a1a1aa; }
+    .auth-link {
+      background: none; border: none; color: #ffffff; font-weight: 700;
+      font-size: 0.84rem; text-decoration: underline; cursor: pointer; padding: 0;
+    }
+    .auth-form { display: flex; flex-direction: column; gap: 11px; }
+    .dark-input {
+      width: 100%; height: 43px; padding: 0 14px; border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.04);
+      color: #ffffff; font-size: 0.9rem; outline: none;
+    }
+    .dark-input::placeholder { color: #71717a; }
+    .dark-input:focus { border-color: rgba(255, 255, 255, 0.55); background: rgba(255, 255, 255, 0.07); }
+    input.dark-input:-webkit-autofill,
+    input.dark-input:-webkit-autofill:hover,
+    input.dark-input:-webkit-autofill:focus {
+      -webkit-box-shadow: 0 0 0 1000px #151519 inset;
+      -webkit-text-fill-color: #ffffff;
+      caret-color: #ffffff;
+      transition: background-color 5000s ease-in-out 0s;
+    }
+    .remember-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 0.82rem; color: #d4d4d8; }
+    .remember-lbl { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; }
+    .remember-lbl input { width: 15px; height: 15px; accent-color: #ffffff; }
+    .btn-white {
+      height: 45px; border-radius: 12px; border: none;
+      background: #ffffff; color: #09090b; font-size: 0.94rem; font-weight: 800; cursor: pointer;
+    }
+    .btn-white:hover { opacity: 0.92; }
+    .btn-white:disabled { opacity: 0.55; cursor: wait; }
+    .auth-err {
+      background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.4);
+      color: #fca5a5; padding: 8px 12px; border-radius: 10px; font-size: 0.82rem; font-weight: 600;
+    }
+    .auth-footer { text-align: center; font-size: 0.72rem; color: #71717a; }
+
+    /* ================= SERVIDOR APAGADO (ADMIN) ================= */
+    .server-off-card {
+      position: relative; z-index: 1;
+      width: 100%; max-width: 400px;
+      background: rgba(20, 20, 24, 0.92); border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 22px; padding: 32px 28px;
+      display: flex; flex-direction: column; align-items: center; gap: 16px; text-align: center;
+      color: #ffffff;
+    }
+    .server-off-card img { width: 64px; height: 64px; object-fit: contain; }
+
+    /* ================= CLIENTE WORKSPACE (IMAGEN 1 MONOCROMO) ================= */
+    .client-body-wrap { min-height: 100vh; display: flex; flex-direction: column; padding: 10px 12px; background: #f5f5f7; }
+    .workspace { flex: 1; display: flex; flex-direction: column; gap: 14px; }
+    .tab-pane { display: flex; flex-direction: column; gap: 14px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+    .kpi-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .kpi-card {
+      background: #ffffff; border: 1px solid #e4e4e7; border-radius: 16px; padding: 16px 18px;
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    .kpi-card.dark { background: #111111; border-color: #111111; color: #ffffff; }
+    .kpi-lbl { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px; color: #71717a; }
+    .kpi-card.dark .kpi-lbl { color: #a1a1aa; }
+    .kpi-val { font-size: 1.35rem; font-weight: 800; color: #09090b; }
+    .kpi-card.dark .kpi-val { color: #ffffff; }
+
+    .card {
+      background: #ffffff; border: 1px solid #e4e4e7; border-radius: 16px;
+      padding: 20px 22px; display: flex; flex-direction: column; gap: 14px; min-width: 0;
+    }
+    .card-title { font-size: 1rem; font-weight: 800; color: #09090b; margin: 0; }
+    .state-pill {
+      display: inline-flex; align-items: center; gap: 7px; font-size: 0.78rem; font-weight: 700;
+      padding: 4px 12px; border-radius: 999px; border: 1px solid #e4e4e7; background: #f4f4f5; color: #18181b; white-space: nowrap;
+    }
+    .state-pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #a1a1aa; }
+    .state-pill.on { background: #f0fdf4; border-color: #bbf7d0; color: #166534; }
+    .state-pill.on::before { background: #16a34a; }
+    .state-pill.off { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+    .state-pill.off::before { background: #dc2626; }
+    .state-pill.wait { background: #fffbeb; border-color: #fde68a; color: #92400e; }
+    .state-pill.wait::before { background: #d97706; }
+    .state-pill.dark { background: #111111; border-color: #111111; color: #ffffff; }
+    .state-pill.dark::before { background: #ffffff; }
+
+    .toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; cursor: pointer; }
+    .toggle-title { font-size: 0.9rem; font-weight: 700; color: #18181b; }
+    .switch { position: relative; width: 44px; height: 24px; flex-shrink: 0; }
+    .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+    .switch span { position: absolute; inset: 0; background: #d4d4d8; border-radius: 999px; transition: background 0.15s ease; }
+    .switch span::after {
+      content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px;
+      background: #ffffff; border-radius: 50%; transition: transform 0.15s ease; box-shadow: 0 1px 3px rgba(0,0,0,0.25);
+    }
+    .switch input:checked + span { background: #111111; }
+    .switch input:checked + span::after { transform: translateX(20px); }
+    .field-group { display: flex; flex-direction: column; gap: 6px; }
+    .field-group label { font-size: 0.8rem; font-weight: 700; color: #18181b; }
+    .field-group input, .field-group select {
+      height: 38px; padding: 0 12px; border-radius: 10px; border: 1px solid #d4d4d8;
+      background: #ffffff; color: #09090b; font-size: 0.88rem; outline: none;
+    }
+    .field-group input:focus, .field-group select:focus { border-color: #111111; }
+    .inline-field { display: flex; gap: 8px; align-items: flex-end; }
+    .inline-field .field-group { flex: 1; }
+    .divider { height: 1px; background: #e4e4e7; margin: 2px 0; }
+    .row-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .feedback { font-size: 0.82rem; font-weight: 600; min-height: 18px; color: #52525b; }
+    .feedback.ok { color: #166534; }
+    .feedback.err { color: #991b1b; }
+    button:disabled { cursor: not-allowed; opacity: 0.6; }
+    .status-banner {
+      background: #ffffff; border: 1px solid #e4e4e7; border-radius: 16px; padding: 18px 20px;
+      display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+    }
+    .status-title { font-size: 1.2rem; font-weight: 800; color: #09090b; }
+    .info-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    .hw-box { background: #fafafa; border: 1px solid #e4e4e7; border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; }
+    .hw-label { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; color: #71717a; letter-spacing: 0.3px; }
+    .hw-value { font-size: 0.92rem; font-weight: 700; color: #09090b; word-break: break-word; }
+    .profile-head { display: flex; align-items: center; gap: 14px; }
+    .avatar-lg {
+      width: 48px; height: 48px; border-radius: 50%; background: #111111; color: #ffffff;
+      font-size: 1.15rem; font-weight: 800; display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+    }
+
+    @media (max-width: 780px) {
+      .dark-login-wrap { overflow-y: auto; }
+      .auth-shell { grid-template-columns: 1fr; padding: 18px; min-height: 100dvh; }
+      .auth-brand-col { padding: 18px 16px 4px; }
+      .auth-logo { width: 84px; height: 84px; }
+      .auth-form-col { padding: 26px 22px; }
+      .grid-2, .kpi-3 { grid-template-columns: 1fr; }
+      .info-grid { grid-template-columns: 1fr 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <!-- ========================= VISTA: LOGIN Y REGISTRO ========================= -->
+  <div id="auth-view" class="dark-login-wrap">
+    <div class="wave-bg" aria-hidden="true">
+      <svg viewBox="0 0 1440 900" preserveAspectRatio="none">
+        <defs>
+          <linearGradient id="tvWave1" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#27272e" stop-opacity="0.65"/>
+            <stop offset="50%" stop-color="#141418" stop-opacity="0.25"/>
+            <stop offset="100%" stop-color="#2a2a32" stop-opacity="0.55"/>
+          </linearGradient>
+          <linearGradient id="tvWave2" x1="100%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stop-color="#222228" stop-opacity="0.55"/>
+            <stop offset="100%" stop-color="#0b0b0e" stop-opacity="0.1"/>
+          </linearGradient>
+        </defs>
+        <path d="M-120,760 C220,560 480,860 920,540 C1180,350 1340,420 1560,260 L1560,960 L-120,960 Z" fill="url(#tvWave1)"/>
+        <path d="M-120,540 C260,310 560,640 980,350 C1220,180 1360,250 1560,120 L1560,520 C1300,660 1040,560 720,720 C380,880 140,700 -120,820 Z" fill="url(#tvWave2)"/>
+        <path d="M-120,240 C260,60 580,340 1020,110 C1240,-10 1380,90 1560,20" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="2"/>
+        <path d="M-120,620 C240,440 540,740 960,480 C1200,330 1360,410 1560,300" fill="none" stroke="rgba(255,255,255,0.07)" stroke-width="2"/>
+      </svg>
+    </div>
+
+    <main class="auth-shell">
+      <section class="auth-brand-col">
+        <img src="/static/thalix-logo.png" alt="Thalix Vision" class="auth-logo" />
+        <div class="auth-brand-name">Thalix Vision</div>
+      </section>
+
+      <section class="auth-form-col">
+        <div id="login-box">
+          <h1 class="auth-title" id="auth-title">Iniciar Sesión</h1>
+          <p class="auth-sub-switch" style="margin-top:6px;margin-bottom:14px;">
+            ¿Aún no tienes cuenta? <button type="button" class="auth-link" id="btn-show-reg">Crear cuenta</button>
+          </p>
+
+          <form id="login-form" class="auth-form" autocomplete="off">
+            <input id="login-user" class="dark-input" type="text" placeholder="Usuario" required />
+            <div class="pass-wrap">
+              <input id="login-pass" class="dark-input" type="password" placeholder="Contraseña" required />
+              <button type="button" class="pass-eye" id="btn-toggle-pass" aria-label="Mostrar contraseña">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+            </div>
+            <div class="remember-row">
+              <label class="remember-lbl">
+                <input id="login-remember" type="checkbox" />
+                <span>Guardar credenciales</span>
+              </label>
+            </div>
+            <div id="login-error" class="auth-err" hidden></div>
+            <button type="submit" class="btn-white" id="btn-login-submit">Ingresar</button>
+          </form>
+        </div>
+
+        <div id="register-box" hidden>
+          <h1 class="auth-title">Crear cuenta</h1>
+          <p class="auth-sub-switch" style="margin-top:6px;margin-bottom:14px;">
+            ¿Ya tienes cuenta? <button type="button" class="auth-link" id="btn-show-login">Iniciar Sesión</button>
+          </p>
+          <form id="register-form" class="auth-form" autocomplete="off">
+            <input id="reg-name" class="dark-input" type="text" placeholder="Nombre del equipo" required />
+            <input id="reg-user" class="dark-input" type="text" placeholder="Usuario" required />
+            <input id="reg-pass" class="dark-input" type="password" placeholder="Contraseña (mín. 4 caracteres)" required />
+            <div id="reg-error" class="auth-err" hidden></div>
+            <button type="submit" class="btn-white" id="btn-reg-submit">Crear cuenta</button>
+          </form>
+        </div>
+
+        <div class="auth-footer">© 2026 Thalix Vision · Todos los derechos reservados</div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ========================= VISTA: SERVIDOR APAGADO (ADMIN) ========================= -->
+  <div id="server-off-view" class="dark-login-wrap" hidden>
+    <div class="wave-bg" aria-hidden="true"></div>
+    <div class="server-off-card">
+      <img src="/static/thalix-logo.png" alt="Thalix Vision" />
+      <div style="font-size: 1.3rem; font-weight: 800;">Thalix Vision</div>
+      <span class="state-pill off">Servidor apagado</span>
+      <form id="off-form" style="width:100%;display:flex;flex-direction:column;gap:12px;">
+        <input id="off-port" class="dark-input" type="number" min="1024" max="65535" value="8080" style="text-align:center;" required />
+        <div id="off-err" class="auth-err" hidden></div>
+        <button type="submit" class="btn-white" id="off-power">Encender servidor</button>
+      </form>
+      <button type="button" class="auth-link" id="off-logout">Cerrar sesión</button>
+    </div>
+  </div>
+
+  <!-- ========================= VISTA: CLIENTE (IMAGEN 1) ========================= -->
+  <div id="client-view" class="client-body-wrap" hidden>
+    <div class="app-layout" id="client-layout">
+      <aside class="fin-sidebar">
+        <button type="button" class="fin-collapse-btn" data-sidebar-toggle title="Fijar / Soltar menú">
+          <svg data-sidebar-arrow width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+        </button>
+        <div class="fin-sidebar-inner">
+          <div class="fin-brand">
+            <div class="brand-icon"><img src="/static/thalix-logo.png" alt="Thalix Vision" class="brand-logo-img" /></div>
+            <span class="fin-brand-text">Thalix Vision</span>
+          </div>
+          <nav class="fin-nav">
+            <button type="button" class="fin-nav-item active" data-tab="pc" title="Mi PC">
+              <svg class="fin-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+              <span class="fin-label">Mi PC</span>
+            </button>
+            <button type="button" class="fin-nav-item" data-tab="settings" title="Ajustes">
+              <svg class="fin-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="3"></circle>
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+              </svg>
+              <span class="fin-label">Ajustes</span>
+            </button>
+          </nav>
+          <div class="fin-bottom">
+            <button type="button" class="fin-nav-item" data-tab="profile" title="Perfil">
+              <svg class="fin-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
+              <span class="fin-label">Perfil</span>
+            </button>
+            <button type="button" class="fin-nav-item fin-logout" id="cli-logout" title="Cerrar sesión">
+              <svg class="fin-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg>
+              <span class="fin-label">Salir</span>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <div class="master-main-col">
+        <header class="tv-topbar">
+          <div class="brand">
+            <span class="brand-title" id="cli-top-title">Mi PC</span>
+            <span class="brand-sub">Thalix Vision · Cliente</span>
+          </div>
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="state-pill" id="cli-top-state">Conectando</span>
+            <button type="button" class="btn-mini btn-slate" data-go-bg>Segundo plano</button>
+          </div>
+        </header>
+
+        <main class="workspace">
+          <!-- MI PC -->
+          <section id="tab-pc" class="tab-pane">
+            <div class="status-banner">
+              <div style="display:flex;flex-direction:column;gap:6px;">
+                <span class="state-pill" id="pc-status-badge">Conectando</span>
+                <div class="status-title" id="pc-status-name">Equipo</div>
+              </div>
+              <div class="row-actions">
+                <button type="button" class="btn-primary" id="cli-pause">Pausar</button>
+                <button type="button" class="btn-outline" id="cli-refresh">Actualizar</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <h3 class="card-title">Equipo</h3>
+              <div class="info-grid" id="hw-info-grid"></div>
+            </div>
+
+            <div class="card" style="padding: 14px 20px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+                <span style="font-size:0.86rem;font-weight:800;color:#09090b;">Progresión (PnL)</span>
+                <div id="cli-pnl-box" class="pnl-strip-left" style="flex-wrap:wrap;"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- AJUSTES -->
+          <section id="tab-settings" class="tab-pane" hidden>
+            <div class="settings-tabs">
+              <button type="button" class="settings-tab active" data-clitab="server">Servidor</button>
+              <button type="button" class="settings-tab" data-clitab="device">Equipo y calidad</button>
+              <button type="button" class="settings-tab" data-clitab="apis">Mis APIs</button>
+              <button type="button" class="settings-tab" data-clitab="system">Sistema</button>
+            </div>
+
+            <div id="cli-pane-server">
+              <div class="card" style="max-width: 580px;">
+                <h3 class="card-title">Dirección del servidor</h3>
+                <div class="inline-field">
+                  <div class="field-group">
+                    <label for="cfg-ip">IP</label>
+                    <input id="cfg-ip" type="text" placeholder="192.168.1.50" />
+                  </div>
+                  <div class="field-group" style="max-width: 110px;">
+                    <label for="cfg-port">Puerto</label>
+                    <input id="cfg-port" type="number" min="1024" max="65535" value="8080" />
+                  </div>
+                </div>
+                <div class="row-actions">
+                  <button type="button" class="btn-outline" id="btn-cfg-discover">Buscar</button>
+                  <button type="button" class="btn-outline" id="btn-cfg-ping">Probar</button>
+                  <button type="button" class="btn-primary" id="btn-save-conn">Guardar</button>
+                </div>
+                <div id="cfg-discover-list" class="discover-list" hidden></div>
+                <div class="feedback" id="cfg-conn-msg"></div>
+              </div>
+            </div>
+
+            <div id="cli-pane-device" class="grid-2" hidden>
+              <div class="card">
+                <h3 class="card-title">Equipo</h3>
+                <div class="field-group">
+                  <label for="prof-pc-name">Nombre de PC</label>
+                  <input id="prof-pc-name" type="text" placeholder="Nombre de PC" />
+                </div>
+                <div class="row-actions"><button type="button" class="btn-primary" id="btn-save-pc-name">Guardar</button></div>
+                <div class="feedback" id="prof-pc-msg"></div>
+              </div>
+
+              <div class="card">
+                <h3 class="card-title">Transmisión</h3>
+                <div class="field-group">
+                  <label for="cfg-quality-preset">Calidad</label>
+                  <select id="cfg-quality-preset">
+                    <option value="balanced">Full HD (Fluida)</option>
+                    <option value="fast">720p HD (Rápida)</option>
+                    <option value="ultra">1080p Alta nitidez</option>
+                  </select>
+                </div>
+                <div class="row-actions"><button type="button" class="btn-primary" id="btn-save-quality">Guardar</button></div>
+                <div class="feedback" id="cfg-save-msg"></div>
+              </div>
+            </div>
+
+            <div id="cli-pane-apis" hidden>
+              <div class="card" style="max-width: 760px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                  <h3 class="card-title">Mis APIs (PnL)</h3>
+                  <div class="row-actions">
+                    <button type="button" class="btn-outline" id="btn-cli-preset-api">Plantilla (:7878)</button>
+                    <button type="button" class="btn-outline" id="btn-cli-add-api">+ Agregar API</button>
+                  </div>
+                </div>
+                <label class="toggle-row">
+                  <span class="toggle-title">Mostrar gráfica PnL</span>
+                  <span class="switch"><input type="checkbox" id="cli-pnl-enabled" checked /><span></span></span>
+                </label>
+                <div class="field-group">
+                  <label for="cli-pnl-worker">Alias / Usuario (PnL)</label>
+                  <input id="cli-pnl-worker" type="text" placeholder="Usuario o asesor" />
+                </div>
+                <div id="cli-apis-list" style="display:flex;flex-direction:column;gap:10px;"></div>
+                <div class="row-actions">
+                  <button type="button" class="btn-primary" id="btn-cli-save-apis">Guardar APIs</button>
+                </div>
+                <div class="feedback" id="cli-apis-msg"></div>
+              </div>
+            </div>
+
+            <div id="cli-pane-system" hidden>
+              <div class="card" style="max-width: 560px;">
+                <h3 class="card-title">Sistema y credenciales</h3>
+                <label class="toggle-row">
+                  <span class="toggle-title">Iniciar con Windows</span>
+                  <span class="switch"><input type="checkbox" id="cli-autostart" /><span></span></span>
+                </label>
+                <div class="divider"></div>
+                <label class="toggle-row">
+                  <span class="toggle-title">Guardar credenciales</span>
+                  <span class="switch"><input type="checkbox" id="prof-remember-creds" /><span></span></span>
+                </label>
+                <div class="divider"></div>
+                <div class="row-actions">
+                  <button type="button" class="btn-outline" data-go-bg>Segundo plano</button>
+                </div>
+                <div class="feedback" id="cli-sys-msg"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- PERFIL -->
+          <section id="tab-profile" class="tab-pane" hidden>
+            <div class="grid-2">
+              <div class="card">
+                <div class="profile-head">
+                  <div class="avatar-lg" id="prof-avatar">C</div>
+                  <div>
+                    <div style="font-size: 1.05rem; font-weight: 800;" id="prof-name">Cliente</div>
+                    <div style="font-size: 0.84rem; color: #71717a;" id="prof-username">@cliente</div>
+                  </div>
+                  <span class="state-pill dark" style="margin-left: auto;">Cliente</span>
+                </div>
+              </div>
+
+              <div class="card">
+                <h3 class="card-title">Mi cuenta</h3>
+                <div class="field-group">
+                  <label for="prof-display-name">Nombre</label>
+                  <input id="prof-display-name" type="text" placeholder="Nombre" />
+                </div>
+                <div class="field-group">
+                  <label for="prof-new-pass">Nueva contraseña</label>
+                  <input id="prof-new-pass" type="password" placeholder="••••••••" />
+                </div>
+                <div class="row-actions"><button type="button" class="btn-primary" id="btn-save-profile">Guardar</button></div>
+                <div class="feedback" id="prof-auth-msg"></div>
+              </div>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const views = { auth: $('auth-view'), off: $('server-off-view'), client: $('client-view') };
+    let state = null;
+    let pollTimer = null;
+
+    function setMsg(el, text, kind) {
+      el.textContent = text || '';
+      el.className = el.className.replace(/\b(ok|err)\b/g, '').trim();
+      if (kind) el.classList.add(kind);
+    }
+    function setPill(el, text, kind) {
+      el.textContent = text;
+      el.className = 'state-pill' + (kind ? ' ' + kind : '');
+    }
+    async function api(path, opts = {}) {
+      const init = { method: opts.method || 'GET', headers: {} };
+      if (opts.body !== undefined) {
+        init.method = opts.method || 'POST';
+        init.headers['Content-Type'] = 'application/json';
+        init.body = JSON.stringify(opts.body);
+      }
+      const res = await fetch(path, init);
+      let data = {};
+      try { data = await res.json(); } catch (_) {}
+      if (!res.ok) {
+        const err = new Error((data && data.detail) || 'Error');
+        err.status = res.status;
+        throw err;
+      }
+      return data;
+    }
+    async function fetchState() {
+      try { state = await api('/api/local/state'); } catch (_) { state = null; }
+      return state;
+    }
+    function showView(name) {
+      Object.entries(views).forEach(([k, v]) => { v.hidden = k !== name; });
+    }
+    function clampPort(v) {
+      const n = Number(v || 8080);
+      return Math.max(1024, Math.min(65535, Number.isFinite(n) ? n : 8080));
+    }
+
+    document.querySelectorAll('[data-sidebar-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const layout = btn.closest('.app-layout');
+        const pinned = layout.classList.toggle('sidebar-pinned');
+        btn.querySelector('[data-sidebar-arrow]').innerHTML = pinned
+          ? '<polyline points="15 18 9 12 15 6"></polyline>'
+          : '<polyline points="9 18 15 12 9 6"></polyline>';
+      });
+    });
+
+    const TAB_TITLES = { pc: 'Mi PC', settings: 'Ajustes', profile: 'Perfil' };
+    document.querySelectorAll('.fin-nav-item[data-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const layout = btn.closest('.app-layout');
+        layout.querySelectorAll('.fin-nav-item[data-tab]').forEach((b) => b.classList.toggle('active', b === btn));
+        layout.querySelectorAll('.tab-pane[id^="tab-"]').forEach((p) => { p.hidden = p.id !== 'tab-' + btn.dataset.tab; });
+        const title = layout.querySelector('.brand-title');
+        if (title) title.textContent = TAB_TITLES[btn.dataset.tab] || '';
+      });
+    });
+
+    document.querySelectorAll('[data-clitab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.clitab;
+        document.querySelectorAll('[data-clitab]').forEach((b) => b.classList.toggle('active', b === btn));
+        ['server', 'device', 'apis', 'system'].forEach((k) => {
+          const pane = $('cli-pane-' + k);
+          if (pane) pane.hidden = k !== key;
+        });
+        if (key === 'apis') loadClientApis();
+      });
+    });
+
+    document.querySelectorAll('[data-go-bg]').forEach((btn) => {
+      btn.addEventListener('click', () => setTimeout(() => window.close(), 100));
+    });
+
+    $('btn-toggle-pass').addEventListener('click', () => {
+      const inp = $('login-pass');
+      inp.type = inp.type === 'password' ? 'text' : 'password';
+    });
+
+    $('btn-show-reg').addEventListener('click', () => {
+      $('login-box').hidden = true;
+      $('register-box').hidden = false;
+      $('login-error').hidden = true;
+    });
+
+    $('btn-show-login').addEventListener('click', () => {
+      $('register-box').hidden = true;
+      $('login-box').hidden = false;
+      $('reg-error').hidden = true;
+    });
+
+    $('login-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const err = $('login-error');
+      err.hidden = true;
+      const btn = $('btn-login-submit');
+      btn.disabled = true;
+      btn.textContent = 'Ingresando...';
+      try {
+        const rem = Boolean($('login-remember').checked);
+        const data = await api('/api/local/login', {
+          body: {
+            username: $('login-user').value.trim(),
+            password: $('login-pass').value,
+            remember_credentials: rem,
+          },
+        });
+        if (!rem) {
+          $('login-user').value = '';
+          $('login-pass').value = '';
+        }
+        if (data && data.user && data.user.role === 'admin' && data.panel_url) {
+          window.location.href = data.panel_url;
+          return;
+        }
+        await enterClient();
+      } catch (ex) {
+        err.textContent = ex.message;
+        err.hidden = false;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Ingresar';
+      }
+    });
+
+    $('register-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const err = $('reg-error');
+      err.hidden = true;
+      const btn = $('btn-reg-submit');
+      btn.disabled = true;
+      btn.textContent = 'Creando...';
+      try {
+        await api('/api/local/register', {
+          body: {
+            display_name: $('reg-name').value.trim(),
+            username: $('reg-user').value.trim(),
+            password: $('reg-pass').value,
+            role: 'client',
+          },
+        });
+        $('reg-pass').value = '';
+        await enterClient();
+      } catch (ex) {
+        err.textContent = ex.message;
+        err.hidden = false;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Crear cuenta';
+      }
+    });
+
+    $('off-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const err = $('off-err');
+      err.hidden = true;
+      const btn = $('off-power');
+      btn.disabled = true;
+      btn.textContent = 'Encendiendo...';
+      try {
+        const d = await api('/api/local/server/power', { body: { on: true, port: clampPort($('off-port').value) } });
+        if (d.panel_url) { window.location.href = d.panel_url; return; }
+        const p = await api('/api/local/admin/panel-url');
+        window.location.href = p.url;
+      } catch (ex) {
+        err.textContent = ex.message;
+        err.hidden = false;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Encender servidor';
+      }
+    });
+
+    $('off-logout').addEventListener('click', async () => {
+      await api('/api/local/logout', { body: {} }).catch(() => {});
+      goToStart();
+    });
+
+    async function goToStart() {
+      if (pollTimer) clearInterval(pollTimer);
+      pollTimer = null;
+      try {
+        const w = 940, h = 550;
+        window.resizeTo(w, h);
+        window.moveTo(Math.max(0, Math.round((screen.availWidth - w) / 2)), Math.max(0, Math.round((screen.availHeight - h) / 2)));
+      } catch (_) {}
+      const st = await fetchState();
+      showView('auth');
+      $('register-box').hidden = true;
+      $('login-box').hidden = false;
+      $('login-error').hidden = true;
+      const rem = Boolean(st && st.remember_credentials);
+      $('login-remember').checked = rem;
+      $('login-user').value = rem ? ((st && st.saved_user) || '') : '';
+      $('login-pass').value = rem ? ((st && st.saved_password) || '') : '';
+    }
+
+    function clientStatus(st) {
+      const map = {
+        accepted: ['Autorizado', 'Transmitiendo', 'on'],
+        pending: ['Pendiente', 'Pendiente', 'wait'],
+        paused: ['En pausa', 'En pausa', 'dark'],
+        rejected: ['Rechazado', 'Rechazado', 'off'],
+        connecting: ['Conectando', 'Conectando', 'wait'],
+        offline: ['Sin conexión', 'Sin conexión', 'off'],
+      };
+      return map[st] || map.offline;
+    }
+
+    function renderHw(info, cfg) {
+      const items = [
+        ['Equipo', info.hostname || '-'],
+        ['IP', (info.lan_ips && info.lan_ips[0]) || '-'],
+        ['Sistema', info.os || '-'],
+        ['CPU', `${info.cpu_cores || '-'} núcleos`],
+        ['RAM', info.ram_total_gb ? `${info.ram_total_gb} GB (${info.ram_used_pct}%)` : '-'],
+        ['Resolución', `${info.resolution || '-'} • ${(cfg.quality_preset || 'balanced').toUpperCase()}`],
+      ];
+      const grid = $('hw-info-grid');
+      grid.innerHTML = '';
+      items.forEach(([k, v]) => {
+        const box = document.createElement('div');
+        box.className = 'hw-box';
+        const l = document.createElement('div'); l.className = 'hw-label'; l.textContent = k;
+        const val = document.createElement('div'); val.className = 'hw-value'; val.textContent = v;
+        box.append(l, val);
+        grid.appendChild(box);
+      });
+    }
+
+    function renderClientPnlReal(pnl) {
+      const box = $('cli-pnl-box');
+      if (!box) return;
+      const comps = pnl && Array.isArray(pnl.companies) ? pnl.companies : [];
+      if (!comps.length) {
+        box.innerHTML = `<span class="pnl-neutral-line"></span><span class="pnl-val neu">Neutro</span>`;
+        return;
+      }
+      box.innerHTML = comps.map((c) => {
+        const tag = String(c.name || 'E').slice(0, 14);
+        const pts = Array.isArray(c.series) ? c.series.map(Number).filter(Number.isFinite) : [];
+        const isNeutral = Boolean(c.neutral) || c.waiting || c.source === 'unlinked' || c.source === 'empty' || pts.length < 2;
+        if (isNeutral) {
+          return `<div class="pnl-strip-left"><span class="pnl-tag">${tag}</span><span class="pnl-neutral-line"></span><span class="pnl-val neu">${c.waiting ? 'Sin datos' : 'Neutro'}</span></div>`;
+        }
+        const min = Math.min(...pts), max = Math.max(...pts), span = max - min;
+        const coords = pts.map((v, i) => `${((i / (pts.length - 1)) * 56).toFixed(1)},${(span < 1e-6 ? 9 : 16 - ((v - min) / span) * 14).toFixed(1)}`).join(' ');
+        const d = Number(c.delta_pct || 0);
+        const st = c.status || (d > 0 ? 'pos' : (d < 0 ? 'neg' : 'neu'));
+        const color = st === 'pos' ? '#16a34a' : (st === 'neg' ? '#dc2626' : '#71717a');
+        const sign = d > 0 ? '+' : '';
+        return `<div class="pnl-strip-left"><span class="pnl-tag">${tag}</span><svg class="pnl-spark" style="width:56px;" viewBox="0 0 56 18" preserveAspectRatio="none"><polyline fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" points="${coords}"/></svg><span class="pnl-val ${st}">${sign}${d}%</span></div>`;
+      }).join('');
+    }
+
+    async function refreshClientPnl() {
+      try {
+        const d = await api('/api/local/my-pnl');
+        renderClientPnlReal(d ? d.pnl : null);
+      } catch (_) {
+        renderClientPnlReal(null);
+      }
+    }
+
+    function renderClient(st) {
+      if (!st) return;
+      const cfg = st.config || {};
+      const user = (st.session && st.session.user) || null;
+      const [label, chip, kind] = clientStatus(st.agent_status || 'offline');
+      const pcName = st.agent_remote_name || cfg.pc_name || (st.pc_info && st.pc_info.hostname) || 'PC';
+      setPill($('pc-status-badge'), label, kind);
+      setPill($('cli-top-state'), chip, kind);
+      $('pc-status-name').textContent = pcName;
+      const pause = $('cli-pause');
+      pause.textContent = st.agent_paused ? 'Reanudar' : 'Pausar';
+      pause.disabled = !st.agent_running;
+      $('cli-autostart').checked = Boolean(st.autostart);
+      $('prof-remember-creds').checked = Boolean(st.remember_credentials);
+      renderHw(st.pc_info || {}, cfg);
+
+      if (user) {
+        const d = user.display_name || user.username || 'Cliente';
+        $('prof-avatar').textContent = d.charAt(0).toUpperCase();
+        $('prof-name').textContent = d;
+        $('prof-username').textContent = `@${user.username}`;
+        if (document.activeElement !== $('prof-display-name')) $('prof-display-name').value = d;
+      }
+      if (document.activeElement !== $('prof-pc-name')) $('prof-pc-name').value = cfg.pc_name || pcName;
+      if (document.activeElement !== $('cfg-ip')) $('cfg-ip').value = cfg.server_ip || '';
+      if (document.activeElement !== $('cfg-port')) $('cfg-port').value = cfg.server_port || 8080;
+      if (document.activeElement !== $('cfg-quality-preset')) $('cfg-quality-preset').value = cfg.quality_preset || 'balanced';
+    }
+
+    async function enterClient() {
+      try {
+        if (window.outerWidth < 1080 || window.outerHeight < 660) {
+          const w = Math.min(1180, screen.availWidth - 60);
+          const h = Math.min(760, screen.availHeight - 60);
+          window.resizeTo(w, h);
+          window.moveTo(Math.max(0, Math.round((screen.availWidth - w) / 2)), Math.max(0, Math.round((screen.availHeight - h) / 2)));
+        }
+      } catch (_) {}
+      const st = await fetchState();
+      showView('client');
+      renderClient(st);
+      refreshClientPnl();
+      if (pollTimer) clearInterval(pollTimer);
+      pollTimer = setInterval(async () => {
+        const fresh = await fetchState();
+        if (!fresh || !fresh.session) { goToStart(); return; }
+        renderClient(fresh);
+        refreshClientPnl();
+      }, 2500);
+    }
+
+    $('cli-pause').addEventListener('click', async () => {
+      await api('/api/local/toggle-pause', { body: {} }).catch(() => {});
+      renderClient(await fetchState());
+    });
+    $('cli-refresh').addEventListener('click', async () => {
+      renderClient(await fetchState());
+      refreshClientPnl();
+    });
+
+    async function saveClientSettings(overrides, msgEl) {
+      const cfg = (state && state.config) || {};
+      try {
+        await api('/api/local/settings', {
+          body: Object.assign({
+            server_ip: cfg.server_ip || '127.0.0.1',
+            server_port: Number(cfg.server_port || 8080),
+            is_local_server: false,
+            pc_name: cfg.pc_name || '',
+            quality_preset: cfg.quality_preset || 'balanced',
+          }, overrides),
+        });
+        setMsg(msgEl, 'Guardado', 'ok');
+        renderClient(await fetchState());
+      } catch (ex) {
+        setMsg(msgEl, ex.message, 'err');
+      }
+    }
+
+    $('btn-save-pc-name').addEventListener('click', () => {
+      const name = $('prof-pc-name').value.trim();
+      if (!name) { setMsg($('prof-pc-msg'), 'Nombre requerido', 'err'); return; }
+      saveClientSettings({ pc_name: name }, $('prof-pc-msg'));
+    });
+    $('prof-remember-creds').addEventListener('change', async (e) => {
+      await api('/api/local/credentials', { body: { remember_credentials: e.target.checked } }).catch(() => {});
+      setMsg($('cli-sys-msg'), e.target.checked ? 'Credenciales guardadas' : 'Credenciales borradas', 'ok');
+    });
+    $('btn-save-conn').addEventListener('click', () => {
+      const ip = $('cfg-ip').value.trim();
+      if (!ip) { setMsg($('cfg-conn-msg'), 'IP requerida', 'err'); return; }
+      saveClientSettings({ server_ip: ip, server_port: clampPort($('cfg-port').value) }, $('cfg-conn-msg'));
+    });
+    let cliApisDraft = [];
+
+    function renderCliApisEditor() {
+      const box = $('cli-apis-list');
+      if (!box) return;
+      box.innerHTML = '';
+      if (!cliApisDraft.length) {
+        box.innerHTML = '<div style="font-size:0.84rem;color:#71717a;">Sin APIs configuradas.</div>';
+        return;
+      }
+      cliApisDraft.forEach((item, idx) => {
+        const row = document.createElement('div');
+        row.className = 'hw-box';
+        row.style.gap = '8px';
+        row.innerHTML = `
+          <div style="display:flex;gap:8px;align-items:center;">
+            <input type="text" data-cf="name" placeholder="Nombre (ej. Agencia Textil)" value="${String(item.name || '').replace(/"/g, '&quot;')}" style="flex:1;height:36px;padding:0 10px;border:1px solid #d4d4d8;border-radius:8px;font-size:0.86rem;" />
+            <button type="button" class="btn-outline" data-cdel="${idx}" style="height:36px;padding:0 12px;">Quitar</button>
+          </div>
+          <input type="text" data-cf="api_url" placeholder="http://192.168.0.50:7878/api/metrics/agencia" value="${String(item.api_url || '').replace(/"/g, '&quot;')}" style="height:36px;padding:0 10px;border:1px solid #d4d4d8;border-radius:8px;font-size:0.86rem;" />
+          <input type="password" data-cf="api_key" placeholder="Token / API Key (opcional)" value="${String(item.api_key || '').replace(/"/g, '&quot;')}" style="height:36px;padding:0 10px;border:1px solid #d4d4d8;border-radius:8px;font-size:0.86rem;" />
+        `;
+        row.querySelectorAll('[data-cf]').forEach((inp) => {
+          inp.addEventListener('input', () => { cliApisDraft[idx][inp.dataset.cf] = inp.value; });
+        });
+        row.querySelector('[data-cdel]').addEventListener('click', () => {
+          cliApisDraft.splice(idx, 1);
+          renderCliApisEditor();
+        });
+        box.appendChild(row);
+      });
+    }
+
+    async function loadClientApis() {
+      try {
+        const d = await api('/api/local/my-pnl-apis');
+        $('cli-pnl-enabled').checked = d.pnl_enabled !== false;
+        $('cli-pnl-worker').value = d.worker_user || '';
+        cliApisDraft = Array.isArray(d.apis) ? d.apis.map((a) => ({ ...a })) : [];
+        renderCliApisEditor();
+      } catch (_) {}
+    }
+
+    $('btn-cli-add-api').addEventListener('click', () => {
+      cliApisDraft.push({ id: `api-${Date.now()}`, name: `Empresa ${cliApisDraft.length + 1}`, api_url: '', api_key: '' });
+      renderCliApisEditor();
+    });
+    $('btn-cli-preset-api').addEventListener('click', () => {
+      const ip = (state && state.pc_info && state.pc_info.lan_ips && state.pc_info.lan_ips[0]) || '{ip}';
+      cliApisDraft = [
+        { id: 'agencia', name: 'Agencia Textil', api_url: `http://${ip}:7878/api/metrics/agencia`, api_key: '' },
+        { id: 'backster', name: 'BACKSTER', api_url: `http://${ip}:7878/api/metrics/backster`, api_key: '' },
+      ];
+      renderCliApisEditor();
+    });
+    $('btn-cli-save-apis').addEventListener('click', async () => {
+      const msg = $('cli-apis-msg');
+      setMsg(msg, 'Guardando...');
+      try {
+        await api('/api/local/my-pnl-apis', {
+          body: {
+            worker_user: $('cli-pnl-worker').value.trim(),
+            pnl_enabled: Boolean($('cli-pnl-enabled').checked),
+            apis: cliApisDraft.filter((a) => String(a.api_url || '').trim()),
+          },
+        });
+        setMsg(msg, 'APIs guardadas', 'ok');
+        refreshClientPnl();
+      } catch (ex) {
+        setMsg(msg, ex.message || 'Error', 'err');
+      }
+    });
+
+    $('btn-save-quality').addEventListener('click', () => {
+      saveClientSettings({ quality_preset: $('cfg-quality-preset').value }, $('cfg-save-msg'));
+    });
+    $('cli-autostart').addEventListener('change', async (e) => {
+      try {
+        const d = await api('/api/local/autostart', { body: { enabled: e.target.checked } });
+        setMsg($('cli-sys-msg'), d.autostart ? 'Activado' : 'Desactivado', 'ok');
+      } catch (_) {
+        setMsg($('cli-sys-msg'), 'Error', 'err');
+      }
+    });
+
+    $('btn-cfg-discover').addEventListener('click', async () => {
+      const msgEl = $('cfg-conn-msg');
+      const listEl = $('cfg-discover-list');
+      setMsg(msgEl, 'Buscando...');
+      listEl.innerHTML = '';
+      listEl.hidden = true;
+      try {
+        const data = await api(`/api/local/discover?port=${encodeURIComponent(clampPort($('cfg-port').value))}`);
+        const servers = (data && data.servers) || [];
+        if (!servers.length) { setMsg(msgEl, 'Sin servidores', 'err'); return; }
+        setMsg(msgEl, `${servers.length} encontrado(s)`, 'ok');
+        servers.forEach((srv) => {
+          const item = document.createElement('div');
+          item.className = 'discover-item';
+          const info = document.createElement('div');
+          info.className = 'discover-info';
+          const n = document.createElement('span'); n.className = 'discover-name';
+          n.textContent = `${srv.hostname}${srv.is_self ? ' (Esta PC)' : ''}`;
+          const m = document.createElement('span'); m.className = 'discover-meta';
+          m.textContent = `${srv.ip}:${srv.port}`;
+          info.append(n, m);
+          const btn = document.createElement('button');
+          btn.type = 'button'; btn.className = 'btn-mini btn-cyan'; btn.textContent = 'Usar';
+          btn.addEventListener('click', () => {
+            $('cfg-ip').value = srv.ip;
+            $('cfg-port').value = srv.port;
+            listEl.hidden = true;
+            setMsg(msgEl, `${srv.ip}:${srv.port}`, 'ok');
+          });
+          item.append(info, btn);
+          listEl.appendChild(item);
+        });
+        listEl.hidden = false;
+      } catch (_) {
+        setMsg(msgEl, 'Error de red', 'err');
+      }
+    });
+
+    $('btn-cfg-ping').addEventListener('click', async () => {
+      const msg = $('cfg-conn-msg');
+      try {
+        const d = await api(`/api/local/ping-server?ip=${encodeURIComponent($('cfg-ip').value.trim())}&port=${encodeURIComponent(clampPort($('cfg-port').value))}`);
+        setMsg(msg, d.reachable ? `Conectado (${d.ip}:${d.port})` : `Sin respuesta (${d.ip}:${d.port})`, d.reachable ? 'ok' : 'err');
+      } catch (_) {
+        setMsg(msg, 'Error de red', 'err');
+      }
+    });
+
+    $('btn-save-profile').addEventListener('click', async () => {
+      const msg = $('prof-auth-msg');
+      try {
+        const d = await api('/api/local/change-password', {
+          body: { display_name: $('prof-display-name').value.trim(), password: $('prof-new-pass').value },
+        });
+        $('prof-new-pass').value = '';
+        setMsg(msg, d.message || 'Guardado', 'ok');
+        renderClient(await fetchState());
+      } catch (ex) {
+        setMsg(msg, ex.message, 'err');
+      }
+    });
+
+    $('cli-logout').addEventListener('click', async () => {
+      await api('/api/local/stop-agent', { body: {} }).catch(() => {});
+      goToStart();
+    });
+
+    (async function boot() {
+      const st = await fetchState();
+      const role = st && st.session && st.session.user && st.session.user.role;
+      if (role === 'admin') {
+        if (st.admin_mode === 'host' && !st.server_running) {
+          $('off-port').value = st.server_port || 8080;
+          showView('off');
+          return;
+        }
+        try {
+          const p = await api('/api/local/admin/panel-url');
+          if (p && p.url) { window.location.href = p.url; return; }
+        } catch (_) {
+          $('off-port').value = (st && st.server_port) || 8080;
+          showView('off');
+          return;
+        }
+      }
+      if (role === 'client') { enterClient(); return; }
+      goToStart();
+    })();
+  </script>
+</body>
+</html>

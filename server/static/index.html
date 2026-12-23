@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Thalix Vision — Inicio</title>
+  <link rel="icon" type="image/png" href="/static/thalix-logo.png" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <main class="home-wrap">
+    <section class="hero-card">
+      <div class="hero-brand">
+        <div class="brand-icon brand-icon-lg">
+          <img src="/static/thalix-logo.png" alt="Thalix Vision" class="brand-logo-img" />
+        </div>
+        <h1 class="hero-title" style="margin-bottom: 0;">Thalix Vision</h1>
+      </div>
+      <p class="hero-sub">
+        Sistema de monitoreo en vivo y control por roles. Abre la <strong>Vista TV</strong> en tu
+        televisor <strong>TCL 32S5K</strong> o ingresa al <strong>Panel Master</strong> desde cualquier PC de la red.
+      </p>
+      <div class="actions-row">
+        <a class="btn-primary" href="/master">Entrar como Master (Login)</a>
+        <a class="btn-secondary" href="/tv">Abrir Vista para TV (/tv)</a>
+      </div>
+    </section>
+
+    <section class="info-grid">
+      <div class="info-box">
+        <h3>Para tu TV TCL 32S5K</h3>
+        <ul id="tv-urls" class="url-list">
+          <li class="url-item">Cargando direcciones...</li>
+        </ul>
+      </div>
+
+      <div class="info-box">
+        <h3>Para entrar como Master</h3>
+        <ul id="master-urls" class="url-list">
+          <li class="url-item">Cargando direcciones...</li>
+        </ul>
+      </div>
+
+      <div class="info-box">
+        <h3>Estado actual</h3>
+        <p id="status-summary" style="color: #cbd5e1; line-height: 1.6;">
+          Consultando equipos...
+        </p>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    async function refreshInfo() {
+      try {
+        const res = await fetch("/api/info");
+        const data = await res.json();
+        const tvList = document.getElementById("tv-urls");
+        tvList.innerHTML = "";
+        (data.tv_urls || []).forEach((url) => {
+          const li = document.createElement("li");
+          li.className = "url-item";
+          li.textContent = url;
+          tvList.appendChild(li);
+        });
+
+        const mList = document.getElementById("master-urls");
+        mList.innerHTML = "";
+        (data.master_urls || []).forEach((url) => {
+          const li = document.createElement("li");
+          li.className = "url-item";
+          li.textContent = url;
+          mList.appendChild(li);
+        });
+
+        document.getElementById("status-summary").innerHTML = `
+          <strong>${data.online_count}</strong> de <strong>${data.total_count}</strong> PCs en línea.<br/>
+          Pantallas TV conectadas: <strong>${data.tv_connected}</strong>
+        `;
+      } catch {
+        document.getElementById("status-summary").textContent = "Error consultando el servidor.";
+      }
+    }
+    refreshInfo();
+    setInterval(refreshInfo, 5000);
+  </script>
+</body>
+</html>
