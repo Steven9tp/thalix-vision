@@ -1186,8 +1186,8 @@ function renderEqManagementList() {
           <input type="checkbox" data-op="tv-chk" ${isVisibleOnTv ? "checked" : ""} />
           <span>TV</span>
         </label>
-        <button class="btn-mini ${isPinned ? "btn-amber" : "btn-cyan"}" data-op="tv-pin">${isPinned ? "Fijada (Desfijar)" : "Fijar TV"}</button>
-        <button class="btn-mini ${isFocused ? "btn-amber" : "btn-slate"}" data-op="tv-only">${isFocused ? "15s activo" : "Solo 15s"}</button>
+        <button class="btn-mini ${isPinned ? "btn-cyan" : "btn-slate"}" data-op="tv-pin">${isPinned ? "Fijada" : "Fijar TV"}</button>
+        <button class="btn-mini ${isFocused ? "btn-cyan" : "btn-slate"}" data-op="tv-only">${isFocused ? "15s activo" : "Solo 15s"}</button>
         <button class="icon-btn" data-op="rename" title="Editar apodo">${EDIT_SVG}</button>
         <button class="btn-mini btn-coral" data-op="reject">Rechazar</button>
         <button class="icon-btn icon-btn-danger" data-op="delete" title="Eliminar">${TRASH_SVG}</button>
@@ -1266,15 +1266,15 @@ function refreshAllCardButtons() {
 
     if (entry.btnPin) {
       entry.btnPin.textContent = isPinned ? "Fijada" : "Fijar TV";
-      entry.btnPin.className = `btn-mini ${isPinned ? "btn-amber" : "btn-cyan"}`;
+      entry.btnPin.className = `btn-mini ${isPinned ? "btn-cyan" : "btn-slate"}`;
     }
     if (entry.btnFocus) {
       entry.btnFocus.textContent = isTimedFocus ? "En TV 15s" : "15s";
-      entry.btnFocus.className = `btn-mini ${isTimedFocus ? "btn-amber" : "btn-slate"}`;
+      entry.btnFocus.className = `btn-mini ${isTimedFocus ? "btn-cyan" : "btn-slate"}`;
     }
     if (entry.btnHide) {
       entry.btnHide.textContent = isHidden ? "Mostrar TV" : "Ocultar";
-      entry.btnHide.className = "btn-mini btn-slate";
+      entry.btnHide.className = `btn-mini ${isHidden ? "btn-cyan" : "btn-slate"}`;
     }
   }
 }
@@ -1304,11 +1304,11 @@ function syncHdZoomContent() {
   const isPinned = isThis && Boolean(tvConfig.focus_pinned);
   const isFocused = isThis && !tvConfig.focus_pinned;
   if (zoomTvPinBtn) {
-    zoomTvPinBtn.textContent = isPinned ? "Desfijar TV" : "Fijar fija en TV";
-    zoomTvPinBtn.className = `btn-mini ${isPinned ? "btn-amber" : "btn-cyan"}`;
+    zoomTvPinBtn.textContent = isPinned ? "Desfijar TV" : "Fijar en TV";
+    zoomTvPinBtn.className = `btn-mini ${isPinned ? "btn-cyan" : "btn-slate"}`;
   }
   zoomTvFocusBtn.textContent = isFocused ? "Quitar 15s" : "Solo 15s";
-  zoomTvFocusBtn.className = `btn-mini ${isFocused ? "btn-amber" : "btn-slate"}`;
+  zoomTvFocusBtn.className = `btn-mini ${isFocused ? "btn-cyan" : "btn-slate"}`;
 
   if (pc.online && pc.frame) {
     zoomImg.src = frameDataUrl(pc.frame, pc.frame_format);
