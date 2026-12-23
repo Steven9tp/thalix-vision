@@ -1068,6 +1068,23 @@
         }
       }
       if (role === 'client') { enterClient(); return; }
+      if (st && st.remember_credentials && st.saved_user && st.saved_password && !st.explicit_logout) {
+        try {
+          const data = await api('/api/local/login', {
+            body: {
+              username: st.saved_user,
+              password: st.saved_password,
+              remember_credentials: true,
+            },
+          });
+          if (data && data.user && data.user.role === 'admin' && data.panel_url) {
+            window.location.href = data.panel_url;
+            return;
+          }
+          await enterClient();
+          return;
+        } catch (_) {}
+      }
       goToStart();
     })();
   </script>

@@ -71,7 +71,8 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { res ->
         if (res.resultCode == Activity.RESULT_OK && res.data != null) {
-            val ip = prefs.getString("server_ip", "")?.trim().orEmpty()
+            val ip = prefs.getString("server_ip", "")?.trim()?.ifBlank { null }
+                ?: prefs.getString("last_connected_ip", "")?.trim().orEmpty()
             val port = prefs.getInt("server_port", defaultPort)
             val svcIntent = Intent(this, ScreenShareService::class.java).apply {
                 action = ScreenShareService.ACTION_START
@@ -225,7 +226,7 @@ class MainActivity : AppCompatActivity() {
                             } else {
                                 ed.remove("saved_user").remove("saved_pass").remove("server_ip")
                             }
-                            ed.apply()
+                            ed.commit()
                             openServer(cleanIp, cleanPort)
                         }
                     }.start()
@@ -246,15 +247,17 @@ class MainActivity : AppCompatActivity() {
                 fun setRememberCredentials(remember: Boolean, user: String, pass: String) {
                     val ed = prefs.edit().putBoolean("remember_creds", remember)
                     if (remember) {
-                        if (user.isNotBlank()) ed.putString("saved_user", user.trim())
-                        if (pass.isNotEmpty()) ed.putString("saved_pass", pass)
-                        prefs.getString("last_connected_ip", "")?.takeIf { it.isNotBlank() }?.let {
-                            ed.putString("server_ip", it)
-                        }
+                        val effUser = user.trim().ifBlank { lastSessionUser }
+                        val effPass = pass.ifEmpty { lastSessionPass }
+                        val effIp = prefs.getString("server_ip", "")?.trim()?.ifBlank { null }
+                            ?: prefs.getString("last_connected_ip", "")?.trim().orEmpty()
+                        if (effUser.isNotBlank()) ed.putString("saved_user", effUser)
+                        if (effPass.isNotEmpty()) ed.putString("saved_pass", effPass)
+                        if (effIp.isNotBlank()) ed.putString("server_ip", effIp)
                     } else {
                         ed.remove("saved_user").remove("saved_pass").remove("server_ip")
                     }
-                    ed.apply()
+                    ed.commit()
                 }
 
                 @JavascriptInterface
@@ -287,7 +290,7 @@ class MainActivity : AppCompatActivity() {
                             if (prefs.getBoolean("remember_creds", false)) {
                                 ed.putString("server_ip", cleanIp)
                             }
-                            ed.apply()
+                            ed.commit()
                             if (authOk) {
                                 openServer(cleanIp, cleanPort)
                             } else {
@@ -303,8 +306,13 @@ class MainActivity : AppCompatActivity() {
                     lastSessionUser = ""
                     lastSessionPass = ""
                     runOnUiThread {
-                        loadingOverlay.visibility = View.GONE
-                        webView.loadUrl("file:///android_asset/mobile_entry.html")
+                        CookieManager.getInstance().removeAllCookies {
+                            CookieManager.getInstance().flush()
+                            runOnUiThread {
+                                loadingOverlay.visibility = View.GONE
+                                webView.loadUrl("file:///android_asset/mobile_entry.html")
+                            }
+                        }
                     }
                 }
             }, "ThalixAndroidMobile")
@@ -392,13 +400,45 @@ class MainActivity : AppCompatActivity() {
         root.addView(loadingOverlay)
         setContentView(root)
 
-        if (!prefs.getBoolean("remember_creds", false)) {
-            CookieManager.getInstance().removeAllCookies(null)
-            CookieManager.getInstance().flush()
-            prefs.edit().remove("saved_user").remove("saved_pass").remove("server_ip").apply()
+        val rem = prefs.getBoolean("remember_creds", false)
+        val savedUser = prefs.getString("saved_user", "")?.trim().orEmpty()
+        val savedPass = prefs.getString("saved_pass", "").orEmpty()
+        val savedIp = prefs.getString("server_ip", "")?.trim().orEmpty()
+        val savedPort = prefs.getInt("server_port", defaultPort)
+
+        if (rem && savedUser.isNotEmpty() && savedPass.isNotEmpty() && savedIp.isNotEmpty()) {
+            loadingOverlay.visibility = View.VISIBLE
+            statusText.text = "Conectando a $savedIp:$savedPort..."
+            Thread {
+                val alive = isThalixServerAlive(savedIp, savedPort)
+                val (authOk, _) = if (alive) {
+                    loginAndInjectCookie(savedIp, savedPort, savedUser, savedPass)
+                } else {
+                    Pair(false, "")
+                }
+                runOnUiThread {
+                    if (authOk) {
+                        lastSessionUser = savedUser
+                        lastSessionPass = savedPass
+                        openServer(savedIp, savedPort)
+                    } else {
+                        loadingOverlay.visibility = View.GONE
+                        webView.loadUrl("file:///android_asset/mobile_entry.html")
+                    }
+                }
+            }.start()
+        } else {
+            if (!rem) {
+                prefs.edit().remove("saved_user").remove("saved_pass").remove("server_ip").commit()
+            }
+            CookieManager.getInstance().removeAllCookies {
+                CookieManager.getInstance().flush()
+                runOnUiThread {
+                    loadingOverlay.visibility = View.GONE
+                    webView.loadUrl("file:///android_asset/mobile_entry.html")
+                }
+            }
         }
-        loadingOverlay.visibility = View.GONE
-        webView.loadUrl("file:///android_asset/mobile_entry.html")
     }
 
     private fun launchMediaProjectionPrompt() {
@@ -475,7 +515,7 @@ class MainActivity : AppCompatActivity() {
                 if (token.isNotBlank()) {
                     val cm = CookieManager.getInstance()
                     cm.setAcceptCookie(true)
-                    cm.setCookie("http://$ip:$port", "thalix_session=$token; Path=/; SameSite=Lax")
+                    cm.setCookie("http://$ip:$port", "thalix_session=$token; Path=/; Max-Age=2592000; SameSite=Lax")
                     cm.flush()
                     return Pair(true, "")
                 }

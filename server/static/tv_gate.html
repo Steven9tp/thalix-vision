@@ -203,9 +203,33 @@
     if (window.ThalixAndroidTV && typeof window.ThalixAndroidTV.openNetworkSetup === 'function') {
       netBtn.hidden = false;
       netBtn.addEventListener('click', () => window.ThalixAndroidTV.openNetworkSetup());
-      if (typeof window.ThalixAndroidTV.getRememberAccess === 'function') {
+      if (typeof window.ThalixAndroidTV.getSavedTvInfo === 'function') {
+        try {
+          const info = JSON.parse(window.ThalixAndroidTV.getSavedTvInfo() || '{}');
+          remChk.checked = Boolean(info.remember);
+          if (info.remember && info.name) nameInput.value = info.name;
+        } catch (_) {}
+      } else if (typeof window.ThalixAndroidTV.getRememberAccess === 'function') {
         remChk.checked = Boolean(window.ThalixAndroidTV.getRememberAccess());
       }
+    } else {
+      try {
+        const webRem = localStorage.getItem('thalix_tv_remember') === '1';
+        remChk.checked = webRem;
+        if (webRem) {
+          const savedName = localStorage.getItem('thalix_tv_name') || '';
+          if (savedName) nameInput.value = savedName;
+          const savedTok = localStorage.getItem('thalix_tv_token') || '';
+          if (savedTok) {
+            fetch('/api/tv/session', {
+              credentials: 'same-origin',
+              headers: { 'X-TV-Token': savedTok },
+            }).then((r) => {
+              if (r.ok) window.location.href = `/tv?token=${encodeURIComponent(savedTok)}`;
+            }).catch(() => {});
+          }
+        }
+      } catch (_) {}
     }
 
     codeInput.focus();
@@ -220,16 +244,14 @@
       btnEl.disabled = true;
       btnEl.textContent = 'Vinculando...';
       try {
-        if (window.ThalixAndroidTV && typeof window.ThalixAndroidTV.setRememberAccess === 'function') {
-          window.ThalixAndroidTV.setRememberAccess(Boolean(remChk.checked));
-        }
+        const remember = Boolean(remChk.checked);
+        const code = codeInput.value.trim().toUpperCase();
+        const name = nameInput.value.trim();
         const res = await fetch('/api/tv/pair', {
           method: 'POST',
+          credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            code: codeInput.value.trim().toUpperCase(),
-            name: nameInput.value.trim(),
-          }),
+          body: JSON.stringify({ code, name }),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -237,7 +259,27 @@
           errEl.hidden = false;
           return;
         }
-        window.location.href = '/tv';
+        const tok = String(data.tv_token || '').trim();
+        try {
+          if (tok) sessionStorage.setItem('thalix_tv_token', tok);
+          if (remember && tok) {
+            localStorage.setItem('thalix_tv_token', tok);
+            localStorage.setItem('thalix_tv_remember', '1');
+            localStorage.setItem('thalix_tv_name', name);
+          } else {
+            localStorage.removeItem('thalix_tv_token');
+            localStorage.removeItem('thalix_tv_remember');
+            localStorage.removeItem('thalix_tv_name');
+          }
+        } catch (_) {}
+        if (window.ThalixAndroidTV) {
+          if (typeof window.ThalixAndroidTV.saveTvCredentials === 'function') {
+            window.ThalixAndroidTV.saveTvCredentials(remember, tok, code, name);
+          } else if (typeof window.ThalixAndroidTV.setRememberAccess === 'function') {
+            window.ThalixAndroidTV.setRememberAccess(remember);
+          }
+        }
+        window.location.href = tok ? `/tv?token=${encodeURIComponent(tok)}` : '/tv';
       } catch (_) {
         errEl.textContent = 'No se pudo conectar con el servidor.';
         errEl.hidden = false;

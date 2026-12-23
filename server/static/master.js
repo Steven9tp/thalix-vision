@@ -72,12 +72,78 @@ const ZOOM_SVG = `
 `;
 
 let currentUser = null;
-let tvConfig = { mode: "grid", focused_pc_id: null, hidden_pcs: [], tv_code: "" };
+let tvConfig = { mode: "grid", focused_pc_id: null, hidden_pcs: [], tv_code: "", tv_overrides: {} };
+let pairedTvs = [];
+let selectedTvTarget = "all";
 const pcMap = new Map();
 const allPcStore = new Map();
 let selectedLocalPcs = null;
 let currentEqTab = "accepted";
 let zoomedPcId = null;
+
+const tvTargetSelect = document.getElementById("tv-target-select");
+const zoomTvTargetSelect = document.getElementById("zoom-tv-target");
+const btnTvReleaseTarget = document.getElementById("btn-tv-release-target");
+
+function getEffectiveFocusForTarget(targetId = selectedTvTarget) {
+  const tid = targetId || "all";
+  const overrides = tvConfig.tv_overrides || {};
+  if (tid !== "all" && overrides[tid]) {
+    const ov = overrides[tid];
+    return {
+      mode: ov.mode || "grid",
+      pcId: ov.mode === "focus" ? ov.focused_pc_id : null,
+      pinned: ov.mode === "focus" && Boolean(ov.focus_pinned),
+    };
+  }
+  return {
+    mode: tvConfig.mode || "grid",
+    pcId: tvConfig.mode === "focus" ? tvConfig.focused_pc_id : null,
+    pinned: tvConfig.mode === "focus" && Boolean(tvConfig.focus_pinned),
+  };
+}
+
+function syncTvTargetSelectors() {
+  const validTvs = (pairedTvs || []).filter((t) => !t.revoked);
+  if (selectedTvTarget !== "all" && !validTvs.some((t) => t.tv_id === selectedTvTarget)) {
+    selectedTvTarget = "all";
+  }
+  const optsHtml = `<option value="all">Todas las TVs</option>` + validTvs.map((t) => {
+    const label = `${t.name || t.tv_id}${t.online ? " ●" : " (offline)"}`;
+    return `<option value="${escapeHtml(t.tv_id)}">${escapeHtml(label)}</option>`;
+  }).join("");
+  [tvTargetSelect, zoomTvTargetSelect].forEach((sel) => {
+    if (!sel) return;
+    sel.innerHTML = optsHtml;
+    sel.value = selectedTvTarget;
+  });
+  updateReleaseTargetBtn();
+}
+
+function updateReleaseTargetBtn() {
+  if (!btnTvReleaseTarget) return;
+  const eff = getEffectiveFocusForTarget(selectedTvTarget);
+  btnTvReleaseTarget.style.display = eff.mode === "focus" && eff.pcId ? "inline-flex" : "none";
+}
+
+function setSelectedTvTarget(val) {
+  selectedTvTarget = val || "all";
+  if (tvTargetSelect && tvTargetSelect.value !== selectedTvTarget) tvTargetSelect.value = selectedTvTarget;
+  if (zoomTvTargetSelect && zoomTvTargetSelect.value !== selectedTvTarget) zoomTvTargetSelect.value = selectedTvTarget;
+  updateReleaseTargetBtn();
+  refreshAllCardButtons();
+  renderEqManagementList();
+  if (zoomedPcId) syncHdZoomContent();
+  updateCount();
+}
+
+if (tvTargetSelect) tvTargetSelect.addEventListener("change", () => setSelectedTvTarget(tvTargetSelect.value));
+if (zoomTvTargetSelect) zoomTvTargetSelect.addEventListener("change", () => setSelectedTvTarget(zoomTvTargetSelect.value));
+if (btnTvReleaseTarget) {
+  btnTvReleaseTarget.addEventListener("click", () => {
+    updateTvConfig({ mode: "grid", focused_pc_id: null, pinned: false, target_tv_id: selectedTvTarget });
+  });
+}
 
 function frameDataUrl(base64Data, fmt) {
   const safeFmt = fmt === "webp" || fmt === "png" ? fmt : "jpeg";
@@ -295,33 +361,54 @@ function escapeHtml(text) {
   return div.innerHTML;
 }
 
-async function loadPairedTvsList() {
+function renderPairedTvsBox(list) {
   const box = document.getElementById("cfg-paired-tvs");
   if (!box) return;
+  if (!list || list.length === 0) {
+    box.innerHTML = `<span style="color:#71717a;">Ninguna TV vinculada todavía.</span>`;
+    return;
+  }
+  box.innerHTML = list.map((tv) => {
+    const isFocused = tv.active_mode === "focus" && tv.active_pc_id;
+    const viewLbl = isFocused
+      ? (tv.active_pinned ? `Fijada: ${tv.active_pc_name || tv.active_pc_id}` : `15s: ${tv.active_pc_name || tv.active_pc_id}`)
+      : "Cuadrícula libre";
+    return `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;background:#fff;border:1px solid var(--border-light);border-radius:8px;flex-wrap:wrap;">
+        <div style="min-width:0;">
+          <strong>${escapeHtml(tv.name)}</strong>
+          <span style="color:#71717a;font-size:0.74rem;"> · ${tv.revoked ? "Revocada" : (tv.online ? "En línea" : "Offline")} · ${escapeHtml(viewLbl)}</span>
+        </div>
+        <div style="display:flex;gap:4px;flex-shrink:0;">
+          ${!tv.revoked && isFocused ? `<button type="button" class="btn-mini btn-slate" data-release-tv="${escapeHtml(tv.tv_id)}">Soltar</button>` : ""}
+          ${tv.revoked ? "" : `<button type="button" class="btn-mini btn-coral" data-revoke-tv="${escapeHtml(tv.tv_id)}">Desvincular</button>`}
+        </div>
+      </div>
+    `;
+  }).join("");
+  box.querySelectorAll("[data-release-tv]").forEach((b) => {
+    b.addEventListener("click", async () => {
+      await updateTvConfig({ mode: "grid", focused_pc_id: null, pinned: false, target_tv_id: b.dataset.releaseTv });
+      loadPairedTvsList();
+    });
+  });
+  box.querySelectorAll("[data-revoke-tv]").forEach((b) => {
+    b.addEventListener("click", async () => {
+      await fetch(`/api/tvs/${encodeURIComponent(b.dataset.revokeTv)}/revoke`, { method: "POST" });
+      loadPairedTvsList();
+    });
+  });
+}
+
+async function loadPairedTvsList() {
   try {
     const res = await fetch("/api/tvs");
     if (!res.ok) return;
     const data = await res.json();
-    const list = data.tvs || [];
-    if (list.length === 0) {
-      box.innerHTML = `<span style="color:#71717a;">Ninguna TV vinculada todavía.</span>`;
-      return;
-    }
-    box.innerHTML = list.map((tv) => `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;background:#fff;border:1px solid var(--border-light);border-radius:8px;">
-        <div>
-          <strong>${escapeHtml(tv.name)}</strong>
-          <span style="color:#71717a;font-size:0.74rem;"> · Puerto ${escapeHtml(tv.port)} · ${tv.revoked ? "Revocada" : (tv.online ? "En línea" : "Offline")}</span>
-        </div>
-        ${tv.revoked ? "" : `<button type="button" class="btn-mini btn-coral" data-revoke-tv="${escapeHtml(tv.tv_id)}">Desvincular</button>`}
-      </div>
-    `).join("");
-    box.querySelectorAll("[data-revoke-tv]").forEach((b) => {
-      b.addEventListener("click", async () => {
-        await fetch(`/api/tvs/${encodeURIComponent(b.dataset.revokeTv)}/revoke`, { method: "POST" });
-        loadPairedTvsList();
-      });
-    });
+    pairedTvs = data.tvs || [];
+    if (data.tv_config) tvConfig = data.tv_config;
+    syncTvTargetSelectors();
+    renderPairedTvsBox(pairedTvs);
   } catch {}
 }
 
@@ -448,6 +535,29 @@ document.getElementById("btn-regen-code").addEventListener("click", async () => 
     cfgTvMsg.textContent = `✓ Nueva clave de un solo uso generada: ${info.tv_code}`;
   }
 });
+
+const btnQuickMultiTv = document.getElementById("btn-quick-multi-tv");
+if (btnQuickMultiTv) {
+  btnQuickMultiTv.addEventListener("click", async () => {
+    const res = await fetch("/api/tv/keys", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        tv_label: "Multi-TV",
+        reusable: true,
+        screens_per_view: 0,
+        ttl_minutes: 43200,
+      }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (res.ok && d.key) {
+      tvConfig.tv_code = d.key.code;
+      await loadNetworkInfo();
+      cfgTvMsg.style.color = "#166534";
+      cfgTvMsg.textContent = `✓ Clave Multi-TV lista (para varias TVs): ${d.key.code}`;
+    }
+  });
+}
 
 // ====== CONTROL LOCAL DEL SERVIDOR Y SISTEMA (8099) ======
 const LOCAL_API = "http://127.0.0.1:8099";
@@ -854,6 +964,7 @@ if (chkAdmRemember) {
     try {
       if (!e.target.checked) localStorage.removeItem("thalix_web_creds");
     } catch {}
+    setSrvMsg("srv-sys-msg", e.target.checked ? "Credenciales guardadas." : "Credenciales borradas.", true);
   });
 }
 
@@ -925,17 +1036,12 @@ const btnTvFit = document.getElementById("btn-tv-fit");
 if (btnTvFit) {
   btnTvFit.addEventListener("click", async () => {
     const nextFit = tvConfig.fit_mode === "cover" ? "contain" : "cover";
-    await updateTvConfig({
-      mode: tvConfig.mode || "grid",
-      focused_pc_id: tvConfig.focused_pc_id || null,
-      hidden_pcs: tvConfig.hidden_pcs || [],
-      fit_mode: nextFit,
-    });
+    await updateTvConfig({ fit_mode: nextFit });
   });
 }
 
 btnTvAll.addEventListener("click", async () => {
-  const ok = await updateTvConfig({ mode: "grid", focused_pc_id: null, hidden_pcs: [] });
+  const ok = await updateTvConfig({ mode: "grid", focused_pc_id: null, hidden_pcs: [], target_tv_id: "all" });
   if (ok) {
     cfgTvMsg.style.color = "#166534";
     cfgTvMsg.textContent = "✓ TV configurada: mostrando todas las PCs aceptadas.";
@@ -947,7 +1053,7 @@ btnTvOnline.addEventListener("click", async () => {
   for (const [pcId, entry] of pcMap.entries()) {
     if (!entry.data.online) hidden.push(pcId);
   }
-  const ok = await updateTvConfig({ mode: "grid", focused_pc_id: null, hidden_pcs: hidden });
+  const ok = await updateTvConfig({ mode: "grid", focused_pc_id: null, hidden_pcs: hidden, target_tv_id: "all" });
   if (ok) {
     cfgTvMsg.style.color = "#166534";
     cfgTvMsg.textContent = "✓ TV configurada: mostrando solo PCs conectadas en vivo.";
@@ -963,9 +1069,17 @@ async function updateTvConfig(newCfg) {
   if (res.ok) {
     const data = await res.json();
     tvConfig = data.tv_config;
+    if (Array.isArray(data.tvs)) {
+      pairedTvs = data.tvs;
+      syncTvTargetSelectors();
+      renderPairedTvsBox(pairedTvs);
+    } else {
+      updateReleaseTargetBtn();
+    }
     refreshTvFilterButtonsUI();
     renderEqManagementList();
     refreshAllCardButtons();
+    if (zoomedPcId) syncHdZoomContent();
     updateCount();
     return true;
   }
@@ -1051,10 +1165,17 @@ function updateCount() {
   if (kSub) kSub.textContent = `${pcMap.size} aceptado(s)`;
   if (kPending) kPending.textContent = String(pendingCnt);
   if (kTvVal && kTvSub) {
-    if (tvConfig.mode === "focus" && tvConfig.focused_pc_id) {
-      const fEntry = pcMap.get(tvConfig.focused_pc_id);
-      kTvVal.textContent = tvConfig.focus_pinned ? "Prioridad Fija" : "Enfoque 15s";
-      kTvSub.textContent = fEntry ? fEntry.data.name : tvConfig.focused_pc_id;
+    const eff = getEffectiveFocusForTarget(selectedTvTarget);
+    const ovCount = Object.values(tvConfig.tv_overrides || {}).filter((v) => v && v.mode === "focus").length;
+    if (eff.mode === "focus" && eff.pcId) {
+      const fEntry = pcMap.get(eff.pcId);
+      kTvVal.textContent = eff.pinned ? "Prioridad Fija" : "Enfoque 15s";
+      const tObj = selectedTvTarget !== "all" ? pairedTvs.find((t) => t.tv_id === selectedTvTarget) : null;
+      const pcLbl = fEntry ? fEntry.data.name : eff.pcId;
+      kTvSub.textContent = tObj ? `${tObj.name}: ${pcLbl}` : pcLbl;
+    } else if (selectedTvTarget === "all" && ovCount > 0) {
+      kTvVal.textContent = `${ovCount} TV(s) fija(s)`;
+      kTvSub.textContent = "Control individual";
     } else {
       kTvVal.textContent = "Cuadrícula";
       kTvSub.textContent = tvConfig.fit_mode === "cover" ? "Llenar pantalla" : "Auto-ajuste";
@@ -1161,10 +1282,11 @@ function renderEqManagementList() {
     return;
   }
 
+  const effTarget = getEffectiveFocusForTarget(selectedTvTarget);
   for (const pc of currentList) {
     const row = document.createElement("div");
-    const isFocused = tvConfig.mode === "focus" && tvConfig.focused_pc_id === pc.pc_id && !tvConfig.focus_pinned;
-    const isPinned = tvConfig.mode === "focus" && tvConfig.focused_pc_id === pc.pc_id && Boolean(tvConfig.focus_pinned);
+    const isFocused = effTarget.mode === "focus" && effTarget.pcId === pc.pc_id && !effTarget.pinned;
+    const isPinned = effTarget.mode === "focus" && effTarget.pcId === pc.pc_id && Boolean(effTarget.pinned);
     const isVisibleOnTv = !hiddenSet.has(pc.pc_id);
     row.className = `sidebar-item ${currentEqTab === "accepted" && isFocused ? "active" : ""}`;
     const infoTxt = `${pc.ip || pc.hostname || pc.pc_id} • ${pc.online ? "En línea" : "Sin servicio"}`;
@@ -1221,7 +1343,7 @@ function renderEqManagementList() {
         const hidden = new Set(tvConfig.hidden_pcs || []);
         if (tvChk.checked) hidden.delete(pc.pc_id);
         else hidden.add(pc.pc_id);
-        updateTvConfig({ mode: "grid", focused_pc_id: null, hidden_pcs: Array.from(hidden) });
+        updateTvConfig({ hidden_pcs: Array.from(hidden) });
       });
     }
     const tvPin = row.querySelector('[data-op="tv-pin"]');
@@ -1231,7 +1353,7 @@ function renderEqManagementList() {
           mode: isPinned ? "grid" : "focus",
           focused_pc_id: isPinned ? null : pc.pc_id,
           pinned: !isPinned,
-          hidden_pcs: tvConfig.hidden_pcs || [],
+          target_tv_id: selectedTvTarget,
         });
       });
     }
@@ -1242,7 +1364,7 @@ function renderEqManagementList() {
           mode: isFocused ? "grid" : "focus",
           focused_pc_id: isFocused ? null : pc.pc_id,
           pinned: false,
-          hidden_pcs: tvConfig.hidden_pcs || [],
+          target_tv_id: selectedTvTarget,
         });
       });
     }
@@ -1258,10 +1380,11 @@ async function deletePc(pcId, pcName) {
 
 function refreshAllCardButtons() {
   const hiddenSet = new Set(tvConfig.hidden_pcs || []);
+  const eff = getEffectiveFocusForTarget(selectedTvTarget);
   for (const [pcId, entry] of pcMap.entries()) {
-    const isThis = tvConfig.mode === "focus" && tvConfig.focused_pc_id === pcId;
-    const isPinned = isThis && Boolean(tvConfig.focus_pinned);
-    const isTimedFocus = isThis && !tvConfig.focus_pinned;
+    const isThis = eff.mode === "focus" && eff.pcId === pcId;
+    const isPinned = isThis && Boolean(eff.pinned);
+    const isTimedFocus = isThis && !eff.pinned;
     const isHidden = hiddenSet.has(pcId);
 
     if (entry.btnPin) {
@@ -1277,6 +1400,7 @@ function refreshAllCardButtons() {
       entry.btnHide.className = `btn-mini ${isHidden ? "btn-cyan" : "btn-slate"}`;
     }
   }
+  updateReleaseTargetBtn();
 }
 
 // ====== VISOR FULL HD ZOOM ======
@@ -1300,9 +1424,10 @@ function syncHdZoomContent() {
   zoomPcName.textContent = pc.name;
   zoomPcMeta.textContent = [pc.ip || "", pc.resolution || ""].filter(Boolean).join(" • ");
   zoomDot.className = `dot ${pc.online ? "dot-green" : "dot-red"}`;
-  const isThis = tvConfig.mode === "focus" && tvConfig.focused_pc_id === zoomedPcId;
-  const isPinned = isThis && Boolean(tvConfig.focus_pinned);
-  const isFocused = isThis && !tvConfig.focus_pinned;
+  const eff = getEffectiveFocusForTarget(selectedTvTarget);
+  const isThis = eff.mode === "focus" && eff.pcId === zoomedPcId;
+  const isPinned = isThis && Boolean(eff.pinned);
+  const isFocused = isThis && !eff.pinned;
   if (zoomTvPinBtn) {
     zoomTvPinBtn.textContent = isPinned ? "Desfijar TV" : "Fijar en TV";
     zoomTvPinBtn.className = `btn-mini ${isPinned ? "btn-cyan" : "btn-slate"}`;
@@ -1340,24 +1465,26 @@ modalZoom.addEventListener("click", (e) => {
 if (zoomTvPinBtn) {
   zoomTvPinBtn.addEventListener("click", () => {
     if (!zoomedPcId) return;
-    const isPinned = tvConfig.mode === "focus" && tvConfig.focused_pc_id === zoomedPcId && Boolean(tvConfig.focus_pinned);
+    const eff = getEffectiveFocusForTarget(selectedTvTarget);
+    const isPinned = eff.mode === "focus" && eff.pcId === zoomedPcId && Boolean(eff.pinned);
     updateTvConfig({
       mode: isPinned ? "grid" : "focus",
       focused_pc_id: isPinned ? null : zoomedPcId,
       pinned: !isPinned,
-      hidden_pcs: tvConfig.hidden_pcs || [],
+      target_tv_id: selectedTvTarget,
     });
     syncHdZoomContent();
   });
 }
 zoomTvFocusBtn.addEventListener("click", () => {
   if (!zoomedPcId) return;
-  const isFocused = tvConfig.mode === "focus" && tvConfig.focused_pc_id === zoomedPcId && !tvConfig.focus_pinned;
+  const eff = getEffectiveFocusForTarget(selectedTvTarget);
+  const isFocused = eff.mode === "focus" && eff.pcId === zoomedPcId && !eff.pinned;
   updateTvConfig({
     mode: isFocused ? "grid" : "focus",
     focused_pc_id: isFocused ? null : zoomedPcId,
     pinned: false,
-    hidden_pcs: tvConfig.hidden_pcs || [],
+    target_tv_id: selectedTvTarget,
   });
   syncHdZoomContent();
 });
@@ -1443,14 +1570,15 @@ function handlePcUpdate(pc) {
 
     const btnPin = document.createElement("button");
     btnPin.type = "button";
-    btnPin.title = "Fijar esta PC en TV de forma permanente hasta desfijarla";
+    btnPin.title = "Fijar esta PC en la TV seleccionada (o en todas)";
     btnPin.addEventListener("click", () => {
-      const alreadyPinned = tvConfig.mode === "focus" && tvConfig.focused_pc_id === pc.pc_id && Boolean(tvConfig.focus_pinned);
+      const eff = getEffectiveFocusForTarget(selectedTvTarget);
+      const alreadyPinned = eff.mode === "focus" && eff.pcId === pc.pc_id && Boolean(eff.pinned);
       updateTvConfig({
         mode: alreadyPinned ? "grid" : "focus",
         focused_pc_id: alreadyPinned ? null : pc.pc_id,
         pinned: !alreadyPinned,
-        hidden_pcs: tvConfig.hidden_pcs || [],
+        target_tv_id: selectedTvTarget,
       });
     });
 
@@ -1458,12 +1586,13 @@ function handlePcUpdate(pc) {
     btnFocus.type = "button";
     btnFocus.title = "Mostrar esta PC en TV por 15 segundos";
     btnFocus.addEventListener("click", () => {
-      const alreadyFocused = tvConfig.mode === "focus" && tvConfig.focused_pc_id === pc.pc_id && !tvConfig.focus_pinned;
+      const eff = getEffectiveFocusForTarget(selectedTvTarget);
+      const alreadyFocused = eff.mode === "focus" && eff.pcId === pc.pc_id && !eff.pinned;
       updateTvConfig({
         mode: alreadyFocused ? "grid" : "focus",
         focused_pc_id: alreadyFocused ? null : pc.pc_id,
         pinned: false,
-        hidden_pcs: tvConfig.hidden_pcs || [],
+        target_tv_id: selectedTvTarget,
       });
     });
 
@@ -1473,7 +1602,7 @@ function handlePcUpdate(pc) {
       const hidden = new Set(tvConfig.hidden_pcs || []);
       if (hidden.has(pc.pc_id)) hidden.delete(pc.pc_id);
       else hidden.add(pc.pc_id);
-      updateTvConfig({ mode: "grid", focused_pc_id: null, hidden_pcs: Array.from(hidden) });
+      updateTvConfig({ hidden_pcs: Array.from(hidden) });
     });
 
     const btnRename = document.createElement("button");
@@ -1570,6 +1699,11 @@ function connectWebSocket() {
     const msg = JSON.parse(event.data);
     if (msg.type === "init") {
       if (msg.tv_config) tvConfig = msg.tv_config;
+      if (Array.isArray(msg.tvs)) {
+        pairedTvs = msg.tvs;
+        syncTvTargetSelectors();
+        renderPairedTvsBox(pairedTvs);
+      }
       if (typeof msg.tv_connected === "number") updateTvStatusUI(msg.tv_connected);
       if (Array.isArray(msg.pcs)) msg.pcs.forEach(handlePcUpdate);
       updateCount();
@@ -1577,9 +1711,16 @@ function connectWebSocket() {
       refreshAllCardButtons();
     } else if (msg.type === "tv_status") {
       if (msg.tv_config) tvConfig = msg.tv_config;
+      if (Array.isArray(msg.tvs)) {
+        pairedTvs = msg.tvs;
+        syncTvTargetSelectors();
+        renderPairedTvsBox(pairedTvs);
+      }
       if (typeof msg.tv_connected === "number") updateTvStatusUI(msg.tv_connected);
       renderEqManagementList();
       refreshAllCardButtons();
+      updateCount();
+      if (zoomedPcId) syncHdZoomContent();
     } else if (msg.type === "pc_status" && msg.pc) {
       handlePcUpdate(msg.pc);
     } else if (msg.type === "pc_removed" && msg.pc_id) {

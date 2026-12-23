@@ -163,6 +163,7 @@ server_thread: threading.Thread | None = None
 server_running_port: int = 0
 agent_stop_event: threading.Event | None = None
 agent_pause_event: threading.Event | None = None
+explicit_logout: bool = False
 agent_command_queue: queue.SimpleQueue | None = None
 agent_thread: threading.Thread | None = None
 agent_remote_status: str = "offline"
@@ -693,6 +694,7 @@ async def local_state() -> JSONResponse:
             "remember_credentials": bool(cfg.get("remember_credentials", False)),
             "saved_user": str(cfg.get("saved_user") or "") if cfg.get("remember_credentials") else "",
             "saved_password": str(cfg.get("saved_password") or "") if cfg.get("remember_credentials") else "",
+            "explicit_logout": explicit_logout,
             "autostart": is_autostart_enabled(),
             "lan_ips": get_lan_ips(),
             "pc_info": get_system_pc_info(),
@@ -1127,6 +1129,11 @@ async def api_change_password(payload: ChangePasswordPayload) -> JSONResponse:
         user["display_name"] = patch_data["display_name"]
     if "password" in patch_data:
         user["is_default_password"] = False
+        current_local_session["password"] = patch_data["password"]
+        cfg_pw = load_local_config()
+        if cfg_pw.get("remember_credentials"):
+            cfg_pw["saved_password"] = patch_data["password"]
+            save_local_config(cfg_pw)
     current_local_session["user"] = user
     return JSONResponse({"ok": True, "message": resp_data.get("message", "Perfil actualizado."), "user": user})
 
@@ -1157,13 +1164,14 @@ def _revoke_remote_session(session: dict[str, Any] | None) -> None:
 
 @app.post("/api/local/stop-agent")
 async def api_stop_agent() -> JSONResponse:
-    global current_local_session
+    global current_local_session, explicit_logout
     stop_client_agent()
     await asyncio.to_thread(_revoke_remote_session, current_local_session)
     current_local_session = None
+    explicit_logout = True
     cfg = load_local_config()
-    cfg["saved_role"] = ""
     if not cfg.get("remember_credentials"):
+        cfg["saved_role"] = ""
         cfg["saved_user"] = ""
         cfg["saved_password"] = ""
     save_local_config(cfg)
@@ -1173,13 +1181,30 @@ async def api_stop_agent() -> JSONResponse:
 @app.post("/api/local/credentials")
 async def set_credentials_pref(payload: CredentialsPrefPayload) -> JSONResponse:
     cfg = load_local_config()
-    cfg["remember_credentials"] = bool(payload.remember_credentials)
-    if not payload.remember_credentials:
+    remember = bool(payload.remember_credentials)
+    cfg["remember_credentials"] = remember
+    if remember:
+        if current_local_session:
+            u_obj = current_local_session.get("user") or {}
+            u_name = str(u_obj.get("username") or "").strip()
+            u_role = str(u_obj.get("role") or "").strip()
+            u_pass = str(current_local_session.get("password") or "")
+            if u_name:
+                cfg["saved_user"] = u_name
+            if u_pass:
+                cfg["saved_password"] = u_pass
+            if u_role:
+                cfg["saved_role"] = u_role
+    else:
         cfg["saved_user"] = ""
         cfg["saved_password"] = ""
         cfg["saved_role"] = ""
     save_local_config(cfg)
-    return JSONResponse({"ok": True, "remember_credentials": bool(cfg["remember_credentials"])})
+    return JSONResponse({
+        "ok": True,
+        "remember_credentials": bool(cfg["remember_credentials"]),
+        "saved_user": str(cfg.get("saved_user") or "") if remember else "",
+    })
 
 
 @app.get("/api/local/my-pnl")
@@ -1277,10 +1302,12 @@ async def post_local_my_pnl_apis(payload: LocalPnlApisPayload) -> JSONResponse:
 async def api_local_logout() -> JSONResponse:
     global current_local_session
     await asyncio.to_thread(_revoke_remote_session, current_local_session)
+    global explicit_logout
     current_local_session = None
+    explicit_logout = True
     cfg = load_local_config()
-    cfg["saved_role"] = ""
     if not cfg.get("remember_credentials"):
+        cfg["saved_role"] = ""
         cfg["saved_user"] = ""
         cfg["saved_password"] = ""
     save_local_config(cfg)
@@ -1431,9 +1458,12 @@ async def local_login(payload: LoginPayload) -> JSONResponse:
     cfg["server_ip"] = target_ip
     save_local_config(cfg)
 
+    global explicit_logout
+    explicit_logout = False
     current_local_session = {
         "token": token,
         "user": user,
+        "password": payload.password,
         "server_ip": target_ip,
         "server_port": port,
     }
@@ -1551,9 +1581,12 @@ async def local_register(payload: RegisterPayload) -> JSONResponse:
     cfg["server_ip"] = target_ip
     save_local_config(cfg)
 
+    global explicit_logout
+    explicit_logout = False
     current_local_session = {
         "token": token,
         "user": user,
+        "password": payload.password,
         "server_ip": target_ip,
         "server_port": port,
     }

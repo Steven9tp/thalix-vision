@@ -321,19 +321,30 @@ tv_config: dict[str, Any] = _load_json(
         "fit_mode": "contain",
         "focus_until": None,
         "focus_pinned": False,
+        "tv_overrides": {},
         "auto_return_seconds": TV_AUTO_RETURN_SECONDS,
         "tv_code": "",
     },
 )
 if not isinstance(tv_config, dict):
-    tv_config = {"mode": "grid", "focused_pc_id": None, "hidden_pcs": []}
+    tv_config = {"mode": "grid", "focused_pc_id": None, "hidden_pcs": [], "tv_overrides": {}}
 tv_config.setdefault("fit_mode", "contain")
 tv_config.setdefault("focus_pinned", False)
+if not isinstance(tv_config.get("tv_overrides"), dict):
+    tv_config["tv_overrides"] = {}
 tv_config["auto_return_seconds"] = TV_AUTO_RETURN_SECONDS
 tv_config["focus_until"] = None
 if tv_config.get("mode") == "focus" and not tv_config.get("focus_pinned"):
     tv_config["mode"] = "grid"
     tv_config["focused_pc_id"] = None
+for _ov_tv_id in list(tv_config["tv_overrides"].keys()):
+    _ov_val = tv_config["tv_overrides"].get(_ov_tv_id)
+    if not isinstance(_ov_val, dict):
+        tv_config["tv_overrides"].pop(_ov_tv_id, None)
+    elif _ov_val.get("mode") == "focus" and not _ov_val.get("focus_pinned"):
+        tv_config["tv_overrides"].pop(_ov_tv_id, None)
+    else:
+        _ov_val["focus_until"] = None
 
 active_pending_keys = [
     k for k in tv_pairing_state["keys"]
@@ -1230,12 +1241,12 @@ class ViewerConnection:
                         msg = self.control_queue.get_nowait()
                     except asyncio.QueueEmpty:
                         break
-                    await asyncio.wait_for(self.websocket.send_text(msg), timeout=4.0)
+                    await asyncio.wait_for(self.websocket.send_text(msg), timeout=15.0)
 
                 while not self.closed and self.pending_frames:
                     pc_id = next(iter(self.pending_frames))
                     raw = self.pending_frames.pop(pc_id)
-                    await asyncio.wait_for(self.websocket.send_text(raw), timeout=4.0)
+                    await asyncio.wait_for(self.websocket.send_text(raw), timeout=15.0)
         except Exception:
             self.closed = True
             try:
@@ -1246,7 +1257,7 @@ class ViewerConnection:
 
 tv_clients: set[ViewerConnection] = set()
 master_clients: set[ViewerConnection] = set()
-tv_focus_task: asyncio.Task[None] | None = None
+tv_focus_tasks: dict[str, asyncio.Task[None]] = {}
 
 
 def _persist_pcs_meta() -> None:
@@ -1315,12 +1326,48 @@ async def broadcast_to_masters(message: dict[str, Any]) -> None:
     await _broadcast_set(master_clients, message)
 
 
+def _build_tvs_summary() -> list[dict[str, Any]]:
+    active_ids = {v.tv_id for v in tv_clients if not v.closed and v.tv_id}
+    overrides = tv_config.get("tv_overrides") or {}
+    out: list[dict[str, Any]] = []
+    for tv in tv_pairing_state["tvs"].values():
+        tid = str(tv["tv_id"])
+        ov = overrides.get(tid) if isinstance(overrides, dict) else None
+        if isinstance(ov, dict):
+            eff_mode = str(ov.get("mode") or "grid")
+            eff_pc_id = ov.get("focused_pc_id") if eff_mode == "focus" else None
+            eff_pinned = bool(ov.get("focus_pinned")) if eff_mode == "focus" else False
+            has_override = True
+        else:
+            eff_mode = str(tv_config.get("mode") or "grid")
+            eff_pc_id = tv_config.get("focused_pc_id") if eff_mode == "focus" else None
+            eff_pinned = bool(tv_config.get("focus_pinned")) if eff_mode == "focus" else False
+            has_override = False
+        pc_obj = pcs.get(eff_pc_id) if eff_pc_id else None
+        out.append({
+            "tv_id": tid,
+            "name": tv.get("name", "TV"),
+            "port": int(tv.get("port") or CURRENT_PORT),
+            "last_ip": tv.get("last_ip", ""),
+            "paired_at": tv.get("paired_at", 0),
+            "revoked": bool(tv.get("revoked", False)),
+            "online": tid in active_ids,
+            "active_mode": eff_mode,
+            "active_pc_id": eff_pc_id,
+            "active_pc_name": pc_obj.name if pc_obj else (eff_pc_id or ""),
+            "active_pinned": eff_pinned,
+            "has_override": has_override,
+        })
+    return out
+
+
 async def broadcast_tv_status_to_masters() -> None:
     await broadcast_to_masters(
         {
             "type": "tv_status",
             "tv_connected": len(tv_clients),
             "tv_config": tv_config,
+            "tvs": _build_tvs_summary(),
         }
     )
 
@@ -1341,28 +1388,55 @@ async def _notify_agent_status(pc_id: str, new_token: str | None = None) -> None
             pass
 
 
+def _extract_tv_token(request: Request, cookie_token: str | None = None) -> str | None:
+    return (
+        cookie_token
+        or request.cookies.get(TV_TOKEN_COOKIE)
+        or request.headers.get("x-tv-token")
+        or request.query_params.get("token")
+    )
+
+
 def _is_tv_authorized(
     session_token: str | None,
     tv_token_cookie: str | None,
 ) -> tuple[bool, str]:
     session = auth_manager.get_session(session_token)
-    if session and session["role"] == "admin":
-        return True, f"admin:{session['username']}"
+    if session and session["role"] in {"admin", "tv"}:
+        return True, f"{session['role']}:{session['username']}"
     tv_rec = _verify_tv_token(tv_token_cookie)
     if tv_rec:
         return True, str(tv_rec["tv_id"])
     return False, ""
 
 
-async def _auto_return_tv_to_grid(expected_until: float) -> None:
+async def _auto_return_tv_to_grid(expected_until: float, target_tv_id: str = "all") -> None:
     try:
         delay = max(0.5, expected_until - time.time())
         await asyncio.sleep(delay)
-        if tv_config.get("mode") == "focus" and not tv_config.get("focus_pinned") and tv_config.get("focus_until") == expected_until:
-            tv_config["mode"] = "grid"
-            tv_config["focused_pc_id"] = None
-            tv_config["focus_until"] = None
-            tv_config["focus_pinned"] = False
+        changed = False
+        if target_tv_id == "all":
+            if tv_config.get("mode") == "focus" and not tv_config.get("focus_pinned") and tv_config.get("focus_until") == expected_until:
+                tv_config["mode"] = "grid"
+                tv_config["focused_pc_id"] = None
+                tv_config["focus_until"] = None
+                tv_config["focus_pinned"] = False
+                changed = True
+        else:
+            overrides = tv_config.setdefault("tv_overrides", {})
+            ov = overrides.get(target_tv_id)
+            if isinstance(ov, dict) and not ov.get("focus_pinned") and ov.get("focus_until") == expected_until:
+                if tv_config.get("mode") == "focus":
+                    overrides[target_tv_id] = {
+                        "mode": "grid",
+                        "focused_pc_id": None,
+                        "focus_pinned": False,
+                        "focus_until": None,
+                    }
+                else:
+                    overrides.pop(target_tv_id, None)
+                changed = True
+        if changed:
             _save_json(TV_CONFIG_FILE, tv_config)
             await broadcast_to_tvs({"type": "tv_config", "tv_config": tv_config})
             await broadcast_tv_status_to_masters()
@@ -1371,36 +1445,85 @@ async def _auto_return_tv_to_grid(expected_until: float) -> None:
 
 
 async def _apply_tv_config(
-    mode: str,
+    mode: str | None = None,
     focused_pc_id: str | None = None,
     hidden_pcs: list[str] | None = None,
     fit_mode: str | None = None,
     pinned: bool = False,
+    target_tv_id: str = "all",
 ) -> None:
-    global tv_focus_task
-    if tv_focus_task and not tv_focus_task.done():
-        tv_focus_task.cancel()
-        tv_focus_task = None
-
-    clean_mode = mode if mode in {"grid", "focus"} and focused_pc_id else "grid"
-    tv_config["mode"] = clean_mode
-    tv_config["focused_pc_id"] = focused_pc_id if clean_mode == "focus" else None
+    tgt = (target_tv_id or "all").strip() or "all"
     if hidden_pcs is not None:
         tv_config["hidden_pcs"] = list(dict.fromkeys(hidden_pcs))
     if fit_mode in {"contain", "cover"}:
         tv_config["fit_mode"] = fit_mode
 
-    if clean_mode == "focus" and pinned:
-        tv_config["focus_pinned"] = True
-        tv_config["focus_until"] = None
-    elif clean_mode == "focus":
-        tv_config["focus_pinned"] = False
-        until = time.time() + TV_AUTO_RETURN_SECONDS
-        tv_config["focus_until"] = until
-        tv_focus_task = asyncio.create_task(_auto_return_tv_to_grid(until))
-    else:
-        tv_config["focus_pinned"] = False
-        tv_config["focus_until"] = None
+    if mode is not None:
+        clean_mode = mode if mode in {"grid", "focus"} and focused_pc_id else "grid"
+        overrides = tv_config.setdefault("tv_overrides", {})
+
+        if tgt == "all":
+            t_all = tv_focus_tasks.pop("all", None)
+            if t_all and not t_all.done():
+                t_all.cancel()
+            if clean_mode == "focus":
+                for k_t in list(tv_focus_tasks.keys()):
+                    tsk = tv_focus_tasks.pop(k_t, None)
+                    if tsk and not tsk.done():
+                        tsk.cancel()
+                overrides.clear()
+                tv_config["mode"] = "focus"
+                tv_config["focused_pc_id"] = focused_pc_id
+                if pinned:
+                    tv_config["focus_pinned"] = True
+                    tv_config["focus_until"] = None
+                else:
+                    tv_config["focus_pinned"] = False
+                    until = time.time() + TV_AUTO_RETURN_SECONDS
+                    tv_config["focus_until"] = until
+                    tv_focus_tasks["all"] = asyncio.create_task(_auto_return_tv_to_grid(until, "all"))
+            else:
+                tv_config["mode"] = "grid"
+                tv_config["focused_pc_id"] = None
+                tv_config["focus_pinned"] = False
+                tv_config["focus_until"] = None
+                if hidden_pcs is None and fit_mode is None:
+                    for k_t in list(tv_focus_tasks.keys()):
+                        tsk = tv_focus_tasks.pop(k_t, None)
+                        if tsk and not tsk.done():
+                            tsk.cancel()
+                    overrides.clear()
+        else:
+            t_one = tv_focus_tasks.pop(tgt, None)
+            if t_one and not t_one.done():
+                t_one.cancel()
+            if clean_mode == "focus":
+                if pinned:
+                    overrides[tgt] = {
+                        "mode": "focus",
+                        "focused_pc_id": focused_pc_id,
+                        "focus_pinned": True,
+                        "focus_until": None,
+                    }
+                else:
+                    until = time.time() + TV_AUTO_RETURN_SECONDS
+                    overrides[tgt] = {
+                        "mode": "focus",
+                        "focused_pc_id": focused_pc_id,
+                        "focus_pinned": False,
+                        "focus_until": until,
+                    }
+                    tv_focus_tasks[tgt] = asyncio.create_task(_auto_return_tv_to_grid(until, tgt))
+            else:
+                if tv_config.get("mode") == "focus":
+                    overrides[tgt] = {
+                        "mode": "grid",
+                        "focused_pc_id": None,
+                        "focus_pinned": False,
+                        "focus_until": None,
+                    }
+                else:
+                    overrides.pop(tgt, None)
 
     _save_json(TV_CONFIG_FILE, tv_config)
     await broadcast_to_tvs({"type": "tv_config", "tv_config": tv_config})
@@ -1438,10 +1561,12 @@ class TVVerifyRequest(BaseModel):
 
 class CreateTVKeyRequest(BaseModel):
     tv_label: str = "TV"
+    label: str | None = None
     ttl_minutes: int = 10
     reusable: bool = False
     custom_code: str = ""
     screens_per_view: int = 0
+    per_view: int | None = None
     pc_ids: list[str] = []
 
 
@@ -1493,11 +1618,12 @@ class PnlApiConfigRequest(BaseModel):
 
 
 class TVConfigRequest(BaseModel):
-    mode: str = "grid"
+    mode: str | None = None
     focused_pc_id: str | None = None
-    hidden_pcs: list[str] = []
+    hidden_pcs: list[str] | None = None
     fit_mode: str | None = None
     pinned: bool = False
+    target_tv_id: str = "all"
 
 
 class MobileRegisterRequest(BaseModel):
@@ -1545,12 +1671,24 @@ async def home_page(thalix_session: str | None = Cookie(default=None)) -> Any:
 async def tv_page(
     request: Request,
     code: str | None = None,
+    token: str | None = None,
     thalix_session: str | None = Cookie(default=None),
     thalix_tv_token: str | None = Cookie(default=None),
 ) -> Any:
-    ok, _ = _is_tv_authorized(thalix_session, thalix_tv_token)
+    eff_tv_token = thalix_tv_token or token
+    ok, _ = _is_tv_authorized(thalix_session, eff_tv_token)
     if ok:
-        return FileResponse(STATIC_DIR / "tv.html")
+        resp = FileResponse(STATIC_DIR / "tv.html")
+        if token and not thalix_tv_token and _verify_tv_token(token):
+            resp.set_cookie(
+                key=TV_TOKEN_COOKIE,
+                value=token,
+                httponly=True,
+                samesite="lax",
+                path="/",
+                max_age=365 * 24 * 3600,
+            )
+        return resp
     clean_code = _normalize_tv_code(code)
     if clean_code:
         client_ip = request.client.host if request.client else ""
@@ -1846,13 +1984,16 @@ async def api_list_tv_keys(request: Request) -> JSONResponse:
 @app.post("/api/tv/keys")
 async def api_create_tv_key(payload: CreateTVKeyRequest, request: Request) -> JSONResponse:
     require_session(request, {"admin"})
+    eff_label = (payload.label or payload.tv_label or "TV").strip()
+    eff_per_view = payload.per_view if payload.per_view is not None else payload.screens_per_view
+    eff_ttl = max(int(payload.ttl_minutes or 10), 43200) if payload.reusable else int(payload.ttl_minutes or 10)
     try:
         entry = _create_one_time_tv_key(
-            payload.tv_label,
-            ttl_seconds=int(payload.ttl_minutes) * 60,
+            eff_label,
+            ttl_seconds=eff_ttl * 60,
             reusable=payload.reusable,
             custom_code=payload.custom_code,
-            screens_per_view=payload.screens_per_view,
+            screens_per_view=eff_per_view,
             pc_ids=payload.pc_ids,
         )
     except ValueError as exc:
@@ -1936,7 +2077,7 @@ async def api_update_tv_key(key_id: str, payload: UpdateTVKeyRequest, request: R
 @app.get("/api/tv/session")
 async def api_tv_session(request: Request) -> JSONResponse:
     sess = auth_manager.get_session(request.cookies.get(SESSION_COOKIE))
-    tv_rec = _verify_tv_token(request.cookies.get(TV_TOKEN_COOKIE))
+    tv_rec = _verify_tv_token(_extract_tv_token(request))
     if tv_rec:
         return JSONResponse(
             {
@@ -1952,13 +2093,13 @@ async def api_tv_session(request: Request) -> JSONResponse:
                 "key_id": str(tv_rec.get("key_id") or ""),
             }
         )
-    if sess and sess.get("role") == "admin":
+    if sess and sess.get("role") in {"admin", "tv"}:
         return JSONResponse(
             {
-                "tv_id": f"admin:{sess['username']}",
-                "name": "Vista Admin",
+                "tv_id": f"{sess['role']}:{sess['username']}",
+                "name": "Vista Admin" if sess["role"] == "admin" else sess.get("display_name", "TV"),
                 "port": CURRENT_PORT,
-                "group_label": "Admin",
+                "group_label": "Admin" if sess["role"] == "admin" else "TV",
                 "screens_per_view": 0,
                 "pc_ids": [],
                 "fit_mode": str(tv_config.get("fit_mode", "contain")),
@@ -1973,8 +2114,8 @@ async def api_tv_session(request: Request) -> JSONResponse:
 @app.post("/api/tv/preferences")
 async def api_tv_preferences(payload: TVPreferencesRequest, request: Request) -> JSONResponse:
     sess = auth_manager.get_session(request.cookies.get(SESSION_COOKIE))
-    tv_rec = _verify_tv_token(request.cookies.get(TV_TOKEN_COOKIE))
-    if not tv_rec and not (sess and sess.get("role") == "admin"):
+    tv_rec = _verify_tv_token(_extract_tv_token(request))
+    if not tv_rec and not (sess and sess.get("role") in {"admin", "tv"}):
         raise HTTPException(status_code=403, detail="TV no vinculada.")
     if tv_rec:
         if payload.screens_per_view is not None:
@@ -2027,19 +2168,7 @@ async def api_delete_tv_key(key_id: str, request: Request) -> JSONResponse:
 @app.get("/api/tvs")
 async def api_list_tvs(request: Request) -> JSONResponse:
     require_session(request, {"admin"})
-    active_ids = {v.tv_id for v in tv_clients if not v.closed and v.tv_id}
-    tvs = []
-    for tv in tv_pairing_state["tvs"].values():
-        tvs.append({
-            "tv_id": tv["tv_id"],
-            "name": tv.get("name", "TV"),
-            "port": int(tv.get("port") or CURRENT_PORT),
-            "last_ip": tv.get("last_ip", ""),
-            "paired_at": tv.get("paired_at", 0),
-            "revoked": bool(tv.get("revoked", False)),
-            "online": tv["tv_id"] in active_ids,
-        })
-    return JSONResponse({"tvs": tvs, "tv_config": tv_config})
+    return JSONResponse({"tvs": _build_tvs_summary(), "tv_config": tv_config})
 
 
 @app.post("/api/tvs/{tv_id}/revoke")
@@ -2050,6 +2179,12 @@ async def api_revoke_tv_device(tv_id: str, request: Request) -> JSONResponse:
         raise HTTPException(status_code=404, detail="TV no encontrada.")
     tv["revoked"] = True
     _save_tv_pairing()
+    tsk = tv_focus_tasks.pop(tv_id, None)
+    if tsk and not tsk.done():
+        tsk.cancel()
+    if isinstance(tv_config.get("tv_overrides"), dict):
+        tv_config["tv_overrides"].pop(tv_id, None)
+        _save_json(TV_CONFIG_FILE, tv_config)
     for viewer in list(tv_clients):
         if viewer.tv_id == tv_id:
             viewer.closed = True
@@ -2089,18 +2224,19 @@ async def api_update_tv_config(payload: TVConfigRequest, request: Request) -> JS
         hidden_pcs=payload.hidden_pcs,
         fit_mode=payload.fit_mode,
         pinned=payload.pinned,
+        target_tv_id=payload.target_tv_id,
     )
-    return JSONResponse({"ok": True, "tv_config": tv_config})
+    return JSONResponse({"ok": True, "tv_config": tv_config, "tvs": _build_tvs_summary()})
 
 
 @app.post("/api/system/reset")
 async def api_system_reset(request: Request) -> JSONResponse:
     """Reinicia equipos guardados, claves TV y cache PnL para comenzar desde cero."""
     require_session(request, {"admin"})
-    global tv_focus_task
-    if tv_focus_task and not tv_focus_task.done():
-        tv_focus_task.cancel()
-        tv_focus_task = None
+    for k_t in list(tv_focus_tasks.keys()):
+        tsk = tv_focus_tasks.pop(k_t, None)
+        if tsk and not tsk.done():
+            tsk.cancel()
 
     old_ids = list(pcs.keys())
     for pid in old_ids:
@@ -2129,6 +2265,7 @@ async def api_system_reset(request: Request) -> JSONResponse:
     tv_config["hidden_pcs"] = []
     tv_config["focus_until"] = None
     tv_config["focus_pinned"] = False
+    tv_config["tv_overrides"] = {}
     tv_config["tv_code"] = first_key["code"]
     _save_json(TV_CONFIG_FILE, tv_config)
     _save_tv_pairing()
@@ -2572,6 +2709,14 @@ async def api_delete_pc(pc_id: str, request: Request) -> JSONResponse:
             pass
     if tv_config.get("focused_pc_id") == pc_id:
         await _apply_tv_config("grid", None)
+    if isinstance(tv_config.get("tv_overrides"), dict):
+        for tid_ov in list(tv_config["tv_overrides"].keys()):
+            ov = tv_config["tv_overrides"].get(tid_ov)
+            if isinstance(ov, dict) and ov.get("focused_pc_id") == pc_id:
+                tv_config["tv_overrides"].pop(tid_ov, None)
+                tsk = tv_focus_tasks.pop(tid_ov, None)
+                if tsk and not tsk.done():
+                    tsk.cancel()
     if pc_id in tv_config.get("hidden_pcs", []):
         tv_config["hidden_pcs"] = [x for x in tv_config["hidden_pcs"] if x != pc_id]
     _save_json(TV_CONFIG_FILE, tv_config)
@@ -2655,12 +2800,28 @@ async def ws_tv(websocket: WebSocket) -> None:
     await broadcast_tv_status_to_masters()
     sender_task = asyncio.create_task(viewer.sender_loop())
     try:
+        accepted_pcs = [p for p in pcs.values() if p.status == "accepted"]
         init_payload = {
             "type": "init",
-            "pcs": [p.to_public_dict(include_frame=True) for p in pcs.values() if p.status == "accepted"],
+            "tv_id": tv_id,
+            "pcs": [p.to_public_dict(include_frame=False) for p in accepted_pcs],
             "tv_config": tv_config,
         }
         viewer.enqueue_control(json.dumps(init_payload))
+        for p in accepted_pcs:
+            if p.online and p.last_frame:
+                viewer.enqueue_frame(
+                    p.pc_id,
+                    json.dumps(
+                        {
+                            "type": "frame",
+                            "pc_id": p.pc_id,
+                            "data": p.last_frame,
+                            "format": p.last_frame_format,
+                            "timestamp": p.last_seen,
+                        }
+                    ),
+                )
 
         # Canal ESTRICTAMENTE DE SOLO LECTURA: ignoramos cualquier comando de control desde la TV
         while True:
@@ -2694,13 +2855,29 @@ async def ws_master(websocket: WebSocket) -> None:
     master_clients.add(viewer)
     sender_task = asyncio.create_task(viewer.sender_loop())
     try:
+        all_pcs_list = list(pcs.values())
         init_payload = {
             "type": "init",
-            "pcs": [p.to_public_dict(include_frame=True) for p in pcs.values()],
+            "pcs": [p.to_public_dict(include_frame=False) for p in all_pcs_list],
             "tv_connected": len(tv_clients),
             "tv_config": tv_config,
+            "tvs": _build_tvs_summary(),
         }
         viewer.enqueue_control(json.dumps(init_payload))
+        for p in all_pcs_list:
+            if p.online and p.last_frame:
+                viewer.enqueue_frame(
+                    p.pc_id,
+                    json.dumps(
+                        {
+                            "type": "frame",
+                            "pc_id": p.pc_id,
+                            "data": p.last_frame,
+                            "format": p.last_frame_format,
+                            "timestamp": p.last_seen,
+                        }
+                    ),
+                )
 
         while True:
             raw_tv = await websocket.receive_text()
@@ -2709,11 +2886,12 @@ async def ws_master(websocket: WebSocket) -> None:
                     tv_msg = json.loads(raw_tv)
                     if tv_msg.get("type") == "set_tv_config":
                         await _apply_tv_config(
-                            mode=str(tv_msg.get("mode") or "grid"),
+                            mode=tv_msg.get("mode"),
                             focused_pc_id=tv_msg.get("focused_pc_id"),
                             hidden_pcs=tv_msg.get("hidden_pcs"),
                             fit_mode=tv_msg.get("fit_mode"),
                             pinned=bool(tv_msg.get("pinned", False)),
+                            target_tv_id=str(tv_msg.get("target_tv_id") or "all"),
                         )
                 except Exception:
                     pass

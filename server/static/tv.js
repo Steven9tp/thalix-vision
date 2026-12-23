@@ -34,9 +34,11 @@
     fit_mode: "contain",
     focus_until: null,
     focus_pinned: false,
+    tv_overrides: {},
     auto_return_seconds: 15,
   };
   let tvSession = {
+    tv_id: "",
     screens_per_view: 0,
     pc_ids: [],
     fit_mode: "contain",
@@ -44,6 +46,54 @@
     focus_timeout_sec: 15,
     port: window.location.port || "8080",
   };
+
+  function getTvToken() {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const qTok = (params.get("token") || "").trim();
+      if (qTok) {
+        sessionStorage.setItem("thalix_tv_token", qTok);
+        return qTok;
+      }
+    } catch (_) {}
+    try {
+      const sTok = (sessionStorage.getItem("thalix_tv_token") || "").trim();
+      if (sTok) return sTok;
+    } catch (_) {}
+    if (window.ThalixAndroidTV && typeof window.ThalixAndroidTV.getTvToken === "function") {
+      try {
+        const nTok = String(window.ThalixAndroidTV.getTvToken() || "").trim();
+        if (nTok) {
+          try { sessionStorage.setItem("thalix_tv_token", nTok); } catch (_) {}
+          return nTok;
+        }
+      } catch (_) {}
+    }
+    try {
+      const lTok = (localStorage.getItem("thalix_tv_token") || "").trim();
+      if (lTok) return lTok;
+    } catch (_) {}
+    return "";
+  }
+
+  function tvHeaders(extra = {}) {
+    const h = Object.assign({}, extra);
+    const tok = getTvToken();
+    if (tok) h["X-TV-Token"] = tok;
+    return h;
+  }
+
+  function clearStoredTvTokens() {
+    try {
+      sessionStorage.removeItem("thalix_tv_token");
+      localStorage.removeItem("thalix_tv_token");
+      localStorage.removeItem("thalix_tv_remember");
+      localStorage.removeItem("thalix_tv_name");
+    } catch (_) {}
+    if (window.ThalixAndroidTV && typeof window.ThalixAndroidTV.clearTvCredentials === "function") {
+      try { window.ThalixAndroidTV.clearTvCredentials(); } catch (_) {}
+    }
+  }
 
   let currentPage = 0;
   let selectedIdx = 0;
@@ -129,7 +179,21 @@
   }
 
   function getActiveFocus() {
-    if (tvConfig.mode === "focus" && tvConfig.focused_pc_id && pcMap.has(tvConfig.focused_pc_id)) {
+    const myTvId = tvSession.tv_id || "";
+    const overrides = tvConfig.tv_overrides || {};
+    const ov = myTvId && overrides[myTvId] ? overrides[myTvId] : null;
+    if (ov) {
+      if (ov.mode === "focus" && ov.focused_pc_id && pcMap.has(ov.focused_pc_id)) {
+        return {
+          pcId: ov.focused_pc_id,
+          until: ov.focus_pinned ? null : Number(ov.focus_until || 0),
+          totalSec: ov.focus_pinned ? 0 : Number(tvConfig.auto_return_seconds || 15),
+          pinned: Boolean(ov.focus_pinned),
+          adminPinned: Boolean(ov.focus_pinned),
+        };
+      }
+      // ov.mode === "grid": esta TV fue soltada explícitamente del enfoque global
+    } else if (tvConfig.mode === "focus" && tvConfig.focused_pc_id && pcMap.has(tvConfig.focused_pc_id)) {
       return {
         pcId: tvConfig.focused_pc_id,
         until: tvConfig.focus_pinned ? null : Number(tvConfig.focus_until || 0),
@@ -439,7 +503,8 @@
     try {
       await fetch("/api/tv/preferences", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        headers: tvHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(patch),
       });
     } catch {}
@@ -447,12 +512,16 @@
 
   async function loadTvSession() {
     try {
-      const res = await fetch("/api/tv/session");
+      const res = await fetch("/api/tv/session", {
+        credentials: "same-origin",
+        headers: tvHeaders(),
+      });
       if (!res.ok) return;
       const d = await res.json();
       tvSession = Object.assign(tvSession, d);
       syncDrawerUI();
       renderGrid(true);
+      updateFocusCountdown();
     } catch {}
   }
 
@@ -482,7 +551,8 @@
         drawerMsg.textContent = `Conectado a ${window.location.host}`;
       }
     } else if (idx === 5) {
-      fetch("/api/tv/logout", { method: "POST" }).finally(() => {
+      clearStoredTvTokens();
+      fetch("/api/tv/logout", { method: "POST", credentials: "same-origin" }).finally(() => {
         window.location.href = "/tv";
       });
     }
@@ -689,7 +759,9 @@
     if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    ws = new WebSocket(`${proto}//${window.location.host}/ws/tv`);
+    const tok = getTvToken();
+    const qs = tok ? `?token=${encodeURIComponent(tok)}` : "";
+    ws = new WebSocket(`${proto}//${window.location.host}/ws/tv${qs}`);
 
     ws.addEventListener("open", () => {
       connIndicator.hidden = true;
@@ -702,6 +774,7 @@
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
       if (msg.type === "init") {
+        if (msg.tv_id) tvSession.tv_id = msg.tv_id;
         pcMap.clear();
         (msg.pcs || []).forEach((p) => pcMap.set(p.pc_id, p));
         if (msg.tv_config) tvConfig = Object.assign(tvConfig, msg.tv_config);
@@ -735,7 +808,8 @@
     ws.addEventListener("close", (ev) => {
       if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
       if (ev.code === 4403) {
-        window.location.reload();
+        clearStoredTvTokens();
+        window.location.href = "/tv";
         return;
       }
       connIndicator.hidden = false;

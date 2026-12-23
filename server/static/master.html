@@ -267,6 +267,15 @@
             </button>
           </div>
           <div class="toolbar-group">
+            <span style="font-size: 0.78rem; font-weight: 700; color: #52525b;">Destino TV:</span>
+            <select id="tv-target-select" class="modal-input" style="width: auto; min-width: 155px; height: 32px; padding: 0 10px; font-size: 0.8rem;">
+              <option value="all">Todas las TVs</option>
+            </select>
+            <button id="btn-tv-release-target" type="button" class="btn-mini btn-slate" style="display: none;">
+              Soltar TV
+            </button>
+          </div>
+          <div class="toolbar-group">
             <span style="font-size: 0.78rem; font-weight: 700; color: #52525b;">Columnas:</span>
             <div class="seg-group" id="cols-selector">
               <button type="button" class="seg-btn active" data-cols="auto">Auto</button>
@@ -316,6 +325,7 @@
               <div style="display: flex; flex-direction: column; gap: 6px;">
                 <button id="btn-copy-code" type="button" class="btn-mini btn-slate">Copiar</button>
                 <button id="btn-regen-code" type="button" class="btn-mini btn-coral">Nueva clave</button>
+                <button id="btn-quick-multi-tv" type="button" class="btn-mini btn-cyan">Clave Multi-TV</button>
               </div>
             </div>
 
@@ -656,6 +666,9 @@
           <span id="zoom-pc-meta" style="font-size: 0.82rem; color: #71717a;">--</span>
         </div>
         <div class="btn-row">
+          <select id="zoom-tv-target" class="modal-input" style="width: auto; min-width: 140px; height: 30px; padding: 0 8px; font-size: 0.78rem;">
+            <option value="all">Todas las TVs</option>
+          </select>
           <button id="zoom-tv-pin" class="btn-mini btn-slate" type="button">Fijar en TV</button>
           <button id="zoom-tv-focus" class="btn-mini btn-slate" type="button">Solo 15s</button>
           <button id="zoom-close" class="btn-mini btn-slate" type="button">Cerrar</button>
@@ -757,6 +770,6 @@
     </div>
   </div>
 
-  <script src="/static/master.js?v=19"></script>
+  <script src="/static/master.js?v=20"></script>
 </body>
 </html>

@@ -507,6 +507,14 @@
           </div>
         </div>
 
+        <div id="mob-pending-section" class="mob-card" hidden style="border-color:#111111;">
+          <div class="mob-card-head">
+            <span class="mob-card-title">Solicitudes pendientes</span>
+            <span id="mob-pending-count" class="mob-pill pend">0</span>
+          </div>
+          <div id="mob-pending-list" class="mob-list"></div>
+        </div>
+
         <div class="mob-sec-head">
           <span class="mob-sec-title">Pantallas en vivo</span>
         </div>
@@ -522,6 +530,7 @@
           <button type="button" class="mob-filter-pill active" data-eqf="all">Todos</button>
           <button type="button" class="mob-filter-pill" data-eqf="pending">Pendientes</button>
           <button type="button" class="mob-filter-pill" data-eqf="accepted">Aceptados</button>
+          <button type="button" class="mob-filter-pill" data-eqf="rejected">Rechazados</button>
           <button type="button" class="mob-filter-pill" data-eqf="users">Usuarios</button>
         </div>
         <div id="mob-devices-list" class="mob-list"></div>
@@ -654,13 +663,21 @@
         <img id="mob-detail-img" alt="Vista previa" />
       </div>
       <div id="mob-detail-pnl" class="pnl-box"></div>
+      <div>
+        <label class="mob-lbl" for="mob-detail-tv-target">Destino TV</label>
+        <select id="mob-detail-tv-target" class="mob-input">
+          <option value="all">Todas las TVs</option>
+        </select>
+      </div>
       <div class="mob-row-2">
         <button id="mob-detail-pin" type="button" class="mob-btn-outline">Fijar en TV</button>
-        <button id="mob-detail-focus" type="button" class="mob-btn">Solo 15 s</button>
+        <button id="mob-detail-focus" type="button" class="mob-btn-outline">Solo 15 s</button>
       </div>
     </div>
   </div>
 
-  <script src="/static/mobile.js"></script>
+  <div id="mob-toast" hidden style="position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:80;background:#111111;color:#ffffff;padding:10px 18px;border-radius:999px;font-size:0.84rem;font-weight:700;box-shadow:0 10px 26px rgba(0,0,0,0.28);max-width:90vw;text-align:center;"></div>
+
+  <script src="/static/mobile.js?v=5"></script>
 </body>
 </html>
