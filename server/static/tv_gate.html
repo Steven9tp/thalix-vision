@@ -119,12 +119,20 @@
     .tv-check {
       display: inline-flex;
       align-items: center;
-      gap: 8px;
-      font-size: 0.84rem;
+      gap: 10px;
+      font-size: 0.88rem;
       color: #d4d4d8;
       cursor: pointer;
+      padding: 8px 10px;
+      border-radius: 10px;
+      border: 1.5px solid transparent;
     }
-    .tv-check input { width: 16px; height: 16px; accent-color: #ffffff; }
+    .tv-check:focus-within {
+      border-color: #ffffff;
+      background: rgba(255, 255, 255, 0.08);
+      color: #ffffff;
+    }
+    .tv-check input { width: 18px; height: 18px; accent-color: #ffffff; }
     .tv-btn-white {
       height: 48px;
       border-radius: 12px;
@@ -226,7 +234,35 @@
       } catch (_) {}
     }
 
-    userInput.focus();
+    if (userInput.value && passInput.value) {
+      btnEl.focus();
+    } else {
+      userInput.focus();
+    }
+
+    // Evitar que pulsar OK/Enter en el checkbox o inputs envíe el formulario antes de dar click en Ingresar
+    userInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        passInput.focus();
+      }
+    });
+    passInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        remChk.focus();
+      }
+    });
+    remChk.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        remChk.checked = !remChk.checked;
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        btnEl.focus();
+      }
+    });
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();

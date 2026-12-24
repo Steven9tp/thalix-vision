@@ -235,13 +235,9 @@ class MainActivity : AppCompatActivity() {
         setContentView(root)
         enableFullscreen()
 
-        if (!prefs.getBoolean("remember_tv", false)) {
-            CookieManager.getInstance().removeAllCookies {
-                CookieManager.getInstance().flush()
-                runOnUiThread { connectOrDiscover() }
-            }
-        } else {
-            connectOrDiscover()
+        CookieManager.getInstance().removeAllCookies {
+            CookieManager.getInstance().flush()
+            runOnUiThread { connectOrDiscover() }
         }
     }
 
@@ -327,31 +323,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openServer(ip: String, port: Int) {
-        val rem = prefs.getBoolean("remember_tv", false)
-        val savedUser = if (rem) prefs.getString("saved_tv_user", "")?.trim().orEmpty() else ""
-        val savedPass = if (rem) prefs.getString("saved_tv_pass", "").orEmpty() else ""
-        val savedTok = if (rem) prefs.getString("saved_tv_token", "")?.trim().orEmpty() else ""
-
-        Thread {
-            if (rem && savedUser.isNotEmpty() && savedPass.isNotEmpty()) {
-                loginTvAndInjectCookie(ip, port, savedUser, savedPass)
-            }
-            val url = if (savedTok.isNotEmpty()) {
-                "http://$ip:$port/tv?token=${android.net.Uri.encode(savedTok)}"
-            } else {
-                "http://$ip:$port/tv"
-            }
-            runOnUiThread {
-                if (savedTok.isNotEmpty()) {
-                    val cm = CookieManager.getInstance()
-                    cm.setAcceptCookie(true)
-                    cm.setCookie("http://$ip:$port", "thalix_tv_token=$savedTok; Path=/; Max-Age=31536000; SameSite=Lax")
-                    cm.flush()
-                }
-                webView.loadUrl(url)
-                webView.requestFocus()
-            }
-        }.start()
+        val url = "http://$ip:$port/tv"
+        runOnUiThread {
+            webView.loadUrl(url)
+            webView.requestFocus()
+        }
     }
 
     private fun isThalixServerAlive(ip: String, port: Int): Boolean {
