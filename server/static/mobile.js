@@ -986,6 +986,7 @@
         </div>
         <select class="mob-select" data-u-role="${escapeHtml(u.username)}">
           <option value="admin" ${u.role === "admin" ? "selected" : ""}>Admin</option>
+          <option value="tv" ${u.role === "tv" ? "selected" : ""}>TV</option>
           <option value="client" ${u.role === "client" ? "selected" : ""}>Cliente</option>
         </select>
       </div>`).join("");

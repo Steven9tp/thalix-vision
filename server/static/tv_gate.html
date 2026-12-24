@@ -174,25 +174,25 @@
     </section>
 
     <section class="tv-form-col">
-      <h1 style="font-size: 1.45rem; font-weight: 800;">Acceso TV</h1>
+      <h1 style="font-size: 1.45rem; font-weight: 800;">Iniciar Sesión</h1>
       <form id="tv-gate-form" style="display: flex; flex-direction: column; gap: 12px;">
-        <input id="tv-code-input" class="tv-gate-input" type="text" maxlength="9" autocomplete="off" placeholder="XXXX-XXXX" required />
-        <input id="tv-name-input" class="tv-name-input" type="text" maxlength="40" placeholder="Nombre de TV (opcional)" />
+        <input id="tv-user-input" class="tv-name-input" style="text-align:left;height:48px;font-size:0.96rem;" type="text" autocomplete="username" placeholder="Usuario (ej. tv)" required />
+        <input id="tv-pass-input" class="tv-name-input" style="text-align:left;height:48px;font-size:0.96rem;" type="password" autocomplete="current-password" placeholder="Contraseña" required />
         <label class="tv-check">
           <input id="tv-remember-chk" type="checkbox" />
-          <span>Guardar credenciales en esta TV</span>
+          <span>Guardar credenciales</span>
         </label>
         <div id="tv-gate-err" class="tv-err" hidden></div>
-        <button type="submit" class="tv-btn-white" id="tv-gate-submit">Vincular</button>
+        <button type="submit" class="tv-btn-white" id="tv-gate-submit">Ingresar</button>
       </form>
-      <button type="button" id="tv-gate-net-btn" class="tv-btn-ghost" hidden>Dirección / Puerto</button>
+      <button type="button" id="tv-gate-net-btn" class="tv-btn-ghost" hidden>Red / Puerto</button>
     </section>
   </main>
 
   <script>
     const form = document.getElementById('tv-gate-form');
-    const codeInput = document.getElementById('tv-code-input');
-    const nameInput = document.getElementById('tv-name-input');
+    const userInput = document.getElementById('tv-user-input');
+    const passInput = document.getElementById('tv-pass-input');
     const remChk = document.getElementById('tv-remember-chk');
     const errEl = document.getElementById('tv-gate-err');
     const btnEl = document.getElementById('tv-gate-submit');
@@ -207,7 +207,8 @@
         try {
           const info = JSON.parse(window.ThalixAndroidTV.getSavedTvInfo() || '{}');
           remChk.checked = Boolean(info.remember);
-          if (info.remember && info.name) nameInput.value = info.name;
+          if (info.remember && info.user) userInput.value = info.user;
+          if (info.remember && info.pass) passInput.value = info.pass;
         } catch (_) {}
       } else if (typeof window.ThalixAndroidTV.getRememberAccess === 'function') {
         remChk.checked = Boolean(window.ThalixAndroidTV.getRememberAccess());
@@ -217,75 +218,70 @@
         const webRem = localStorage.getItem('thalix_tv_remember') === '1';
         remChk.checked = webRem;
         if (webRem) {
-          const savedName = localStorage.getItem('thalix_tv_name') || '';
-          if (savedName) nameInput.value = savedName;
-          const savedTok = localStorage.getItem('thalix_tv_token') || '';
-          if (savedTok) {
-            fetch('/api/tv/session', {
-              credentials: 'same-origin',
-              headers: { 'X-TV-Token': savedTok },
-            }).then((r) => {
-              if (r.ok) window.location.href = `/tv?token=${encodeURIComponent(savedTok)}`;
-            }).catch(() => {});
-          }
+          const su = localStorage.getItem('thalix_tv_user') || '';
+          const sp = localStorage.getItem('thalix_tv_pass') || '';
+          if (su) userInput.value = su;
+          if (sp) passInput.value = sp;
         }
       } catch (_) {}
     }
 
-    codeInput.focus();
-    codeInput.addEventListener('input', () => {
-      const clean = codeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
-      codeInput.value = clean.length > 4 ? `${clean.slice(0, 4)}-${clean.slice(4)}` : clean;
-    });
+    userInput.focus();
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       errEl.hidden = true;
       btnEl.disabled = true;
-      btnEl.textContent = 'Vinculando...';
+      btnEl.textContent = 'Ingresando...';
       try {
         const remember = Boolean(remChk.checked);
-        const code = codeInput.value.trim().toUpperCase();
-        const name = nameInput.value.trim();
-        const res = await fetch('/api/tv/pair', {
+        const username = userInput.value.trim();
+        const password = passInput.value;
+        const res = await fetch('/api/login', {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code, name }),
+          body: JSON.stringify({ username, password, device_id: 'tv-screen' }),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          errEl.textContent = data.detail || 'Clave inválida o ya utilizada.';
+          errEl.textContent = data.detail || 'Usuario o contraseña incorrectos.';
           errEl.hidden = false;
           return;
         }
-        const tok = String(data.tv_token || '').trim();
+        const role = data.user && data.user.role;
+        if (role !== 'tv' && role !== 'admin') {
+          await fetch('/api/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+          errEl.textContent = 'Usa una cuenta de rol TV o Administrador.';
+          errEl.hidden = false;
+          return;
+        }
         try {
-          if (tok) sessionStorage.setItem('thalix_tv_token', tok);
-          if (remember && tok) {
-            localStorage.setItem('thalix_tv_token', tok);
+          if (remember) {
             localStorage.setItem('thalix_tv_remember', '1');
-            localStorage.setItem('thalix_tv_name', name);
+            localStorage.setItem('thalix_tv_user', username);
+            localStorage.setItem('thalix_tv_pass', password);
           } else {
-            localStorage.removeItem('thalix_tv_token');
             localStorage.removeItem('thalix_tv_remember');
-            localStorage.removeItem('thalix_tv_name');
+            localStorage.removeItem('thalix_tv_user');
+            localStorage.removeItem('thalix_tv_pass');
+            localStorage.removeItem('thalix_tv_token');
           }
         } catch (_) {}
         if (window.ThalixAndroidTV) {
-          if (typeof window.ThalixAndroidTV.saveTvCredentials === 'function') {
-            window.ThalixAndroidTV.saveTvCredentials(remember, tok, code, name);
+          if (typeof window.ThalixAndroidTV.saveTvLogin === 'function') {
+            window.ThalixAndroidTV.saveTvLogin(remember, username, password);
           } else if (typeof window.ThalixAndroidTV.setRememberAccess === 'function') {
             window.ThalixAndroidTV.setRememberAccess(remember);
           }
         }
-        window.location.href = tok ? `/tv?token=${encodeURIComponent(tok)}` : '/tv';
+        window.location.href = '/tv';
       } catch (_) {
         errEl.textContent = 'No se pudo conectar con el servidor.';
         errEl.hidden = false;
       } finally {
         btnEl.disabled = false;
-        btnEl.textContent = 'Vincular';
+        btnEl.textContent = 'Ingresar';
       }
     });
   </script>

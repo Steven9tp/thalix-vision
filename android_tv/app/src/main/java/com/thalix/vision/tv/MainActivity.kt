@@ -88,7 +88,27 @@ class MainActivity : AppCompatActivity() {
                 fun setRememberAccess(remember: Boolean) {
                     val ed = prefs.edit().putBoolean("remember_tv", remember)
                     if (!remember) {
-                        ed.remove("saved_tv_token").remove("saved_tv_code").remove("saved_tv_name")
+                        ed.remove("saved_tv_user")
+                            .remove("saved_tv_pass")
+                            .remove("saved_tv_token")
+                            .remove("saved_tv_code")
+                            .remove("saved_tv_name")
+                    }
+                    ed.commit()
+                }
+
+                @JavascriptInterface
+                fun saveTvLogin(remember: Boolean, user: String, pass: String) {
+                    val ed = prefs.edit().putBoolean("remember_tv", remember)
+                    if (remember && user.isNotBlank() && pass.isNotEmpty()) {
+                        ed.putString("saved_tv_user", user.trim())
+                            .putString("saved_tv_pass", pass)
+                    } else if (!remember) {
+                        ed.remove("saved_tv_user")
+                            .remove("saved_tv_pass")
+                            .remove("saved_tv_token")
+                            .remove("saved_tv_code")
+                            .remove("saved_tv_name")
                     }
                     ed.commit()
                 }
@@ -100,7 +120,7 @@ class MainActivity : AppCompatActivity() {
                         ed.putString("saved_tv_token", token.trim())
                             .putString("saved_tv_code", code.trim())
                             .putString("saved_tv_name", name.trim())
-                    } else {
+                    } else if (!remember) {
                         ed.remove("saved_tv_token").remove("saved_tv_code").remove("saved_tv_name")
                     }
                     ed.commit()
@@ -120,6 +140,8 @@ class MainActivity : AppCompatActivity() {
                     val rem = prefs.getBoolean("remember_tv", false)
                     val obj = JSONObject()
                     obj.put("remember", rem)
+                    obj.put("user", if (rem) (prefs.getString("saved_tv_user", "") ?: "") else "")
+                    obj.put("pass", if (rem) (prefs.getString("saved_tv_pass", "") ?: "") else "")
                     obj.put("token", if (rem) (prefs.getString("saved_tv_token", "") ?: "") else "")
                     obj.put("code", if (rem) (prefs.getString("saved_tv_code", "") ?: "") else "")
                     obj.put("name", if (rem) (prefs.getString("saved_tv_name", "") ?: "") else "")
@@ -132,6 +154,8 @@ class MainActivity : AppCompatActivity() {
                 fun clearTvCredentials() {
                     prefs.edit()
                         .putBoolean("remember_tv", false)
+                        .remove("saved_tv_user")
+                        .remove("saved_tv_pass")
                         .remove("saved_tv_token")
                         .remove("saved_tv_code")
                         .remove("saved_tv_name")
@@ -258,7 +282,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread { statusText.text = "Buscando PC Servidor en la red local..." }
             val discovered = discoverLanServer(savedPort)
             if (discovered != null) {
-                prefs.edit().putString("server_ip", discovered).putInt("server_port", savedPort).apply()
+                prefs.edit().putString("server_ip", discovered).putInt("server_port", savedPort).commit()
                 openServer(discovered, savedPort)
             } else {
                 runOnUiThread {
@@ -269,24 +293,65 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+    private fun loginTvAndInjectCookie(ip: String, port: Int, user: String, pass: String): Boolean {
+        return try {
+            val conn = (URL("http://$ip:$port/api/login").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3000
+                readTimeout = 3000
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            val payload = JSONObject().apply {
+                put("username", user)
+                put("password", pass)
+                put("device_id", "android-tv")
+            }.toString()
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            if (conn.responseCode == 200) {
+                val body = conn.inputStream.bufferedReader().readText()
+                val json = JSONObject(body)
+                val token = json.optString("token", "")
+                if (json.optBoolean("ok", false) && token.isNotBlank()) {
+                    val cm = CookieManager.getInstance()
+                    cm.setAcceptCookie(true)
+                    cm.setCookie("http://$ip:$port", "thalix_session=$token; Path=/; Max-Age=2592000; SameSite=Lax")
+                    cm.flush()
+                    return true
+                }
+            }
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun openServer(ip: String, port: Int) {
         val rem = prefs.getBoolean("remember_tv", false)
+        val savedUser = if (rem) prefs.getString("saved_tv_user", "")?.trim().orEmpty() else ""
+        val savedPass = if (rem) prefs.getString("saved_tv_pass", "").orEmpty() else ""
         val savedTok = if (rem) prefs.getString("saved_tv_token", "")?.trim().orEmpty() else ""
-        val url = if (savedTok.isNotEmpty()) {
-            "http://$ip:$port/tv?token=${android.net.Uri.encode(savedTok)}"
-        } else {
-            "http://$ip:$port/tv"
-        }
-        runOnUiThread {
-            if (savedTok.isNotEmpty()) {
-                val cm = CookieManager.getInstance()
-                cm.setAcceptCookie(true)
-                cm.setCookie("http://$ip:$port", "thalix_tv_token=$savedTok; Path=/; Max-Age=31536000; SameSite=Lax")
-                cm.flush()
+
+        Thread {
+            if (rem && savedUser.isNotEmpty() && savedPass.isNotEmpty()) {
+                loginTvAndInjectCookie(ip, port, savedUser, savedPass)
             }
-            webView.loadUrl(url)
-            webView.requestFocus()
-        }
+            val url = if (savedTok.isNotEmpty()) {
+                "http://$ip:$port/tv?token=${android.net.Uri.encode(savedTok)}"
+            } else {
+                "http://$ip:$port/tv"
+            }
+            runOnUiThread {
+                if (savedTok.isNotEmpty()) {
+                    val cm = CookieManager.getInstance()
+                    cm.setAcceptCookie(true)
+                    cm.setCookie("http://$ip:$port", "thalix_tv_token=$savedTok; Path=/; Max-Age=31536000; SameSite=Lax")
+                    cm.flush()
+                }
+                webView.loadUrl(url)
+                webView.requestFocus()
+            }
+        }.start()
     }
 
     private fun isThalixServerAlive(ip: String, port: Int): Boolean {
@@ -390,14 +455,14 @@ class MainActivity : AppCompatActivity() {
                 val ip = ipInput.text.toString().trim()
                 val port = portInput.text.toString().trim().toIntOrNull() ?: defaultPort
                 if (ip.isNotEmpty()) {
-                    prefs.edit().putString("server_ip", ip).putInt("server_port", port).apply()
+                    prefs.edit().putString("server_ip", ip).putInt("server_port", port).commit()
                     loadingOverlay.visibility = View.VISIBLE
                     statusText.text = "Conectando a $ip:$port..."
                     openServer(ip, port)
                 }
             }
             .setNeutralButton("Buscar en red") { _, _ ->
-                prefs.edit().remove("server_ip").apply()
+                prefs.edit().remove("server_ip").commit()
                 connectOrDiscover()
             }
             .setNegativeButton("Cerrar", null)

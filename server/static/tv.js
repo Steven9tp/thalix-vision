@@ -88,6 +88,8 @@
       sessionStorage.removeItem("thalix_tv_token");
       localStorage.removeItem("thalix_tv_token");
       localStorage.removeItem("thalix_tv_remember");
+      localStorage.removeItem("thalix_tv_user");
+      localStorage.removeItem("thalix_tv_pass");
       localStorage.removeItem("thalix_tv_name");
     } catch (_) {}
     if (window.ThalixAndroidTV && typeof window.ThalixAndroidTV.clearTvCredentials === "function") {
@@ -552,7 +554,10 @@
       }
     } else if (idx === 5) {
       clearStoredTvTokens();
-      fetch("/api/tv/logout", { method: "POST", credentials: "same-origin" }).finally(() => {
+      Promise.all([
+        fetch("/api/tv/logout", { method: "POST", credentials: "same-origin" }).catch(() => {}),
+        fetch("/api/logout", { method: "POST", credentials: "same-origin" }).catch(() => {}),
+      ]).finally(() => {
         window.location.href = "/tv";
       });
     }
@@ -584,6 +589,7 @@
     try {
       const res = await fetch("/api/tv/pair", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code, name: tvSession.name || "TV" }),
       });
@@ -593,7 +599,20 @@
         drawerMsg.textContent = d.detail || "Clave inválida.";
         return;
       }
-      window.location.reload();
+      const tok = String(d.tv_token || "").trim();
+      if (tok) {
+        try { sessionStorage.setItem("thalix_tv_token", tok); } catch (_) {}
+        const isRem = (window.ThalixAndroidTV && typeof window.ThalixAndroidTV.getRememberAccess === "function")
+          ? Boolean(window.ThalixAndroidTV.getRememberAccess())
+          : (localStorage.getItem("thalix_tv_remember") === "1");
+        if (isRem) {
+          try { localStorage.setItem("thalix_tv_token", tok); } catch (_) {}
+          if (window.ThalixAndroidTV && typeof window.ThalixAndroidTV.saveTvCredentials === "function") {
+            window.ThalixAndroidTV.saveTvCredentials(true, tok, code, tvSession.name || "TV");
+          }
+        }
+      }
+      window.location.href = tok ? `/tv?token=${encodeURIComponent(tok)}` : "/tv";
     } catch {
       drawerMsg.style.color = "#fca5a5";
       drawerMsg.textContent = "Sin conexión.";
