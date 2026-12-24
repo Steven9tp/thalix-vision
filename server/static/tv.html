@@ -335,7 +335,53 @@
       text-transform: uppercase;
       outline: none;
     }
-    .tv-drawer-keyrow input:focus { border-color: #ffffff; }
+    .tv-drawer-keyrow input:focus,
+    .tv-drawer-keyrow input.focused,
+    .tv-drawer-keybox input.tv-drawer-name-in:focus,
+    .tv-drawer-keybox input.tv-drawer-name-in.focused {
+      border-color: #ffffff;
+      box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.25);
+    }
+    .tv-drawer-name-in {
+      width: 100%;
+      height: 36px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: #09090b;
+      color: #ffffff;
+      padding: 0 10px;
+      font-size: 0.84rem;
+      outline: none;
+    }
+    .tv-drawer-apply-btn {
+      width: 100%;
+      height: 38px;
+      border-radius: 8px;
+      border: 1.5px solid transparent;
+      background: #ffffff;
+      color: #111111;
+      font-size: 0.84rem;
+      font-weight: 800;
+      cursor: pointer;
+      outline: none;
+    }
+    .tv-drawer-apply-btn:focus,
+    .tv-drawer-apply-btn.focused {
+      border-color: #ffffff;
+      box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.35);
+    }
+    .tv-pair-badge {
+      font-size: 0.74rem;
+      font-weight: 700;
+      padding: 5px 10px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.08);
+      color: #e4e4e7;
+    }
+    .tv-pair-badge.unpaired {
+      background: rgba(239, 68, 68, 0.16);
+      color: #fca5a5;
+    }
     .tv-drawer-keyrow button {
       height: 36px;
       padding: 0 12px;
@@ -416,49 +462,52 @@
   <aside id="tv-drawer" class="tv-drawer" aria-hidden="true">
     <div class="tv-drawer-head">
       <span class="tv-drawer-title">Ajustes TV</span>
-      <span class="tv-drawer-hint">→ Volver</span>
+      <span class="tv-drawer-hint">↑↓ Mover · → Volver</span>
     </div>
 
-    <button id="tv-opt-perview" type="button" class="tv-drawer-item" data-didx="0">
-      <span>Pantallas por vista</span>
-      <span id="tv-val-perview" class="tv-drawer-val">Auto</span>
-    </button>
-
-    <button id="tv-opt-fit" type="button" class="tv-drawer-item" data-didx="1">
-      <span>Encuadre</span>
-      <span id="tv-val-fit" class="tv-drawer-val">Ajustar</span>
-    </button>
-
-    <button id="tv-opt-pnl" type="button" class="tv-drawer-item" data-didx="2">
-      <span>Gráfica PnL</span>
-      <span id="tv-val-pnl" class="tv-drawer-val">Visible</span>
-    </button>
-
-    <button id="tv-opt-timeout" type="button" class="tv-drawer-item" data-didx="3">
-      <span>Auto-retorno</span>
-      <span id="tv-val-timeout" class="tv-drawer-val">15 s</span>
-    </button>
+    <div id="tv-drawer-pair-status" class="tv-pair-badge">Sin clave de conexión</div>
 
     <div class="tv-drawer-keybox">
       <label for="tv-drawer-code-input">Clave de conexión</label>
       <div class="tv-drawer-keyrow">
-        <input id="tv-drawer-code-input" type="text" maxlength="9" placeholder="XXXX-XXXX" />
-        <button id="tv-drawer-code-apply" type="button">Aplicar</button>
+        <input id="tv-drawer-code-input" class="tv-drawer-focusable" type="text" maxlength="9" placeholder="XXXX-XXXX" />
       </div>
+      <input id="tv-drawer-name-input" class="tv-drawer-name-in tv-drawer-focusable" type="text" maxlength="40" placeholder="Nombre de esta TV (opcional)" />
+      <button id="tv-drawer-code-apply" class="tv-drawer-apply-btn tv-drawer-focusable" type="button">Vincular clave</button>
       <div id="tv-drawer-msg" class="tv-drawer-msg"></div>
     </div>
 
-    <button id="tv-opt-net" type="button" class="tv-drawer-item" data-didx="4">
+    <button id="tv-opt-net" type="button" class="tv-drawer-item tv-drawer-focusable" data-action="net">
       <span>Ruta / Detectar red</span>
       <span id="tv-val-net" class="tv-drawer-val">—</span>
     </button>
 
-    <button id="tv-opt-logout" type="button" class="tv-drawer-item tv-drawer-danger" data-didx="5">
+    <button id="tv-opt-perview" type="button" class="tv-drawer-item tv-drawer-focusable" data-action="perview">
+      <span>Pantallas por vista</span>
+      <span id="tv-val-perview" class="tv-drawer-val">Auto</span>
+    </button>
+
+    <button id="tv-opt-fit" type="button" class="tv-drawer-item tv-drawer-focusable" data-action="fit">
+      <span>Encuadre</span>
+      <span id="tv-val-fit" class="tv-drawer-val">Ajustar</span>
+    </button>
+
+    <button id="tv-opt-pnl" type="button" class="tv-drawer-item tv-drawer-focusable" data-action="pnl">
+      <span>Gráfica PnL</span>
+      <span id="tv-val-pnl" class="tv-drawer-val">Visible</span>
+    </button>
+
+    <button id="tv-opt-timeout" type="button" class="tv-drawer-item tv-drawer-focusable" data-action="timeout">
+      <span>Auto-retorno</span>
+      <span id="tv-val-timeout" class="tv-drawer-val">15 s</span>
+    </button>
+
+    <button id="tv-opt-logout" type="button" class="tv-drawer-item tv-drawer-danger tv-drawer-focusable" data-action="logout">
       <span>Cerrar sesión TV</span>
       <span>›</span>
     </button>
   </aside>
 
-  <script src="/static/tv.js?v=15"></script>
+  <script src="/static/tv.js?v=16"></script>
 </body>
 </html>

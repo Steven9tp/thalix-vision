@@ -270,9 +270,11 @@ def _redeem_one_time_tv_key(code: str, tv_name: str = "", client_ip: str = "") -
         matched["used_at"] = now
         matched["used_by_tv_id"] = tv_id
 
+    base_label = str(matched.get("label") or "TV")
+    auto_name = f"{base_label} #{matched['use_count']}" if matched.get("reusable") else base_label
     tv_record = {
         "tv_id": tv_id,
-        "name": tv_name.strip() or str(matched.get("label") or "TV"),
+        "name": tv_name.strip() or auto_name,
         "token_hash": _hash_secret(raw_token),
         "key_id": str(matched.get("id") or ""),
         "group_label": str(matched.get("label") or "TV"),
@@ -2081,6 +2083,7 @@ async def api_tv_session(request: Request) -> JSONResponse:
     if tv_rec:
         return JSONResponse(
             {
+                "paired": True,
                 "tv_id": tv_rec["tv_id"],
                 "name": tv_rec.get("name", "TV"),
                 "port": CURRENT_PORT,
@@ -2093,13 +2096,30 @@ async def api_tv_session(request: Request) -> JSONResponse:
                 "key_id": str(tv_rec.get("key_id") or ""),
             }
         )
-    if sess and sess.get("role") in {"admin", "tv"}:
+    if sess and sess.get("role") == "admin":
         return JSONResponse(
             {
-                "tv_id": f"{sess['role']}:{sess['username']}",
-                "name": "Vista Admin" if sess["role"] == "admin" else sess.get("display_name", "TV"),
+                "paired": True,
+                "tv_id": f"admin:{sess['username']}",
+                "name": "Vista Admin",
                 "port": CURRENT_PORT,
-                "group_label": "Admin" if sess["role"] == "admin" else "TV",
+                "group_label": "Admin",
+                "screens_per_view": 0,
+                "pc_ids": [],
+                "fit_mode": str(tv_config.get("fit_mode", "contain")),
+                "show_pnl": True,
+                "focus_timeout_sec": 15,
+                "key_id": "",
+            }
+        )
+    if sess and sess.get("role") == "tv":
+        return JSONResponse(
+            {
+                "paired": False,
+                "tv_id": "",
+                "name": sess.get("display_name", "TV"),
+                "port": CURRENT_PORT,
+                "group_label": "Sin clave",
                 "screens_per_view": 0,
                 "pc_ids": [],
                 "fit_mode": str(tv_config.get("fit_mode", "contain")),
@@ -2788,13 +2808,45 @@ async def api_force_logout_user(username: str, request: Request) -> JSONResponse
 async def ws_tv(websocket: WebSocket) -> None:
     session_token = websocket.cookies.get(SESSION_COOKIE)
     tv_token_cookie = websocket.cookies.get(TV_TOKEN_COOKIE) or websocket.query_params.get("token")
-    ok, tv_id = _is_tv_authorized(session_token, tv_token_cookie)
-    if not ok:
+    tv_rec = _verify_tv_token(tv_token_cookie)
+    sess = auth_manager.get_session(session_token)
+
+    if tv_rec:
+        paired = True
+        tv_id = str(tv_rec["tv_id"])
+    elif sess and sess["role"] == "admin":
+        paired = True
+        tv_id = f"admin:{sess['username']}"
+    elif sess and sess["role"] == "tv":
+        paired = False
+        tv_id = ""
+    else:
         await websocket.accept()
         await websocket.close(code=4403)
         return
 
     await websocket.accept()
+    if not paired:
+        try:
+            await websocket.send_text(
+                json.dumps(
+                    {
+                        "type": "init",
+                        "paired": False,
+                        "tv_id": "",
+                        "pcs": [],
+                        "tv_config": tv_config,
+                    }
+                )
+            )
+            while True:
+                raw_tv = await websocket.receive_text()
+                if raw_tv == "ping":
+                    await websocket.send_text(json.dumps({"type": "pong"}))
+        except (WebSocketDisconnect, Exception):
+            pass
+        return
+
     viewer = ViewerConnection(websocket, tv_id=tv_id)
     tv_clients.add(viewer)
     await broadcast_tv_status_to_masters()
@@ -2803,6 +2855,7 @@ async def ws_tv(websocket: WebSocket) -> None:
         accepted_pcs = [p for p in pcs.values() if p.status == "accepted"]
         init_payload = {
             "type": "init",
+            "paired": True,
             "tv_id": tv_id,
             "pcs": [p.to_public_dict(include_frame=False) for p in accepted_pcs],
             "tv_config": tv_config,

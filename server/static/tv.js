@@ -17,10 +17,13 @@
 
   const drawerEl = document.getElementById("tv-drawer");
   const drawerBackdrop = document.getElementById("tv-drawer-backdrop");
-  const drawerItems = Array.from(drawerEl.querySelectorAll(".tv-drawer-item"));
+  const drawerControls = Array.from(drawerEl.querySelectorAll(".tv-drawer-focusable"));
   const drawerCodeInput = document.getElementById("tv-drawer-code-input");
+  const drawerNameInput = document.getElementById("tv-drawer-name-input");
   const drawerCodeApply = document.getElementById("tv-drawer-code-apply");
+  const drawerPairStatus = document.getElementById("tv-drawer-pair-status");
   const drawerMsg = document.getElementById("tv-drawer-msg");
+  let autoOpenedForPair = false;
 
   const PER_VIEW_OPTIONS = [0, 1, 2, 4, 6, 9];
   const TIMEOUT_OPTIONS = [15, 60, 180, 300];
@@ -38,6 +41,7 @@
     auto_return_seconds: 15,
   };
   let tvSession = {
+    paired: true,
     tv_id: "",
     screens_per_view: 0,
     pc_ids: [],
@@ -320,6 +324,18 @@
       pageBadgeEl.hidden = true;
     }
 
+    if (tvSession.paired === false) {
+      lastRenderedKey = "";
+      gridEl.innerHTML = "";
+      emptyTitleEl.textContent = "Ingresa la Clave de conexión en Ajustes TV";
+      emptyEl.hidden = false;
+      if (!autoOpenedForPair && !drawerOpen) {
+        autoOpenedForPair = true;
+        openDrawer();
+      }
+      return;
+    }
+
     if (visible.length === 0) {
       lastRenderedKey = "";
       gridEl.innerHTML = "";
@@ -463,6 +479,19 @@
   }
 
   // ---------- PANEL IZQUIERDO DE AJUSTES ----------
+  function focusDrawerIndex(idx) {
+    if (!drawerControls.length) return;
+    drawerIdx = ((idx % drawerControls.length) + drawerControls.length) % drawerControls.length;
+    drawerControls.forEach((el, i) => el.classList.toggle("focused", drawerOpen && i === drawerIdx));
+    const target = drawerControls[drawerIdx];
+    if (drawerOpen && target) {
+      try {
+        target.focus();
+        target.scrollIntoView({ block: "nearest" });
+      } catch (_) {}
+    }
+  }
+
   function syncDrawerUI() {
     const pv = Number(tvSession.screens_per_view || 0);
     document.getElementById("tv-val-perview").textContent = pv === 0 ? "Auto" : `${pv}`;
@@ -470,17 +499,26 @@
     document.getElementById("tv-val-pnl").textContent = tvSession.show_pnl === false ? "Oculta" : "Visible";
     document.getElementById("tv-val-timeout").textContent = formatDurationLabel(tvSession.focus_timeout_sec || 15);
     document.getElementById("tv-val-net").textContent = window.location.host || `:${tvSession.port}`;
-    drawerItems.forEach((btn, i) => btn.classList.toggle("focused", drawerOpen && i === drawerIdx));
+    if (drawerPairStatus) {
+      if (tvSession.paired === false) {
+        drawerPairStatus.textContent = "Sin clave de conexión";
+        drawerPairStatus.classList.add("unpaired");
+      } else {
+        drawerPairStatus.textContent = `Vinculada: ${tvSession.name || tvSession.group_label || "TV"}`;
+        drawerPairStatus.classList.remove("unpaired");
+      }
+    }
+    drawerControls.forEach((el, i) => el.classList.toggle("focused", drawerOpen && i === drawerIdx));
   }
 
   function openDrawer() {
     drawerOpen = true;
     topBarFocused = false;
-    drawerIdx = 0;
     drawerEl.classList.add("open");
     drawerBackdrop.classList.add("open");
     drawerEl.setAttribute("aria-hidden", "false");
     syncDrawerUI();
+    focusDrawerIndex(0);
     highlightSelectedTile();
   }
 
@@ -490,6 +528,7 @@
     drawerBackdrop.classList.remove("open");
     drawerEl.setAttribute("aria-hidden", "true");
     drawerCodeInput.blur();
+    if (drawerNameInput) drawerNameInput.blur();
     highlightSelectedTile();
   }
 
@@ -527,32 +566,32 @@
     } catch {}
   }
 
-  function activateDrawerItem(idx) {
-    if (idx === 0) {
+  function activateDrawerAction(action) {
+    if (action === "perview") {
       const cur = Number(tvSession.screens_per_view || 0);
       const pos = PER_VIEW_OPTIONS.indexOf(cur);
       const next = PER_VIEW_OPTIONS[(pos + 1) % PER_VIEW_OPTIONS.length];
       currentPage = 0;
       selectedIdx = 0;
       savePreferences({ screens_per_view: next });
-    } else if (idx === 1) {
+    } else if (action === "fit") {
       const nextFit = tvSession.fit_mode === "cover" ? "contain" : "cover";
       savePreferences({ fit_mode: nextFit });
-    } else if (idx === 2) {
+    } else if (action === "pnl") {
       savePreferences({ show_pnl: tvSession.show_pnl === false });
-    } else if (idx === 3) {
+    } else if (action === "timeout") {
       const cur = Number(tvSession.focus_timeout_sec || 15);
       const pos = TIMEOUT_OPTIONS.indexOf(cur);
       const next = TIMEOUT_OPTIONS[(pos + 1) % TIMEOUT_OPTIONS.length];
       savePreferences({ focus_timeout_sec: next });
-    } else if (idx === 4) {
+    } else if (action === "net") {
       if (window.ThalixAndroidTV && typeof window.ThalixAndroidTV.openNetworkSetup === "function") {
         window.ThalixAndroidTV.openNetworkSetup();
       } else {
         drawerMsg.style.color = "#d4d4d8";
         drawerMsg.textContent = `Conectado a ${window.location.host}`;
       }
-    } else if (idx === 5) {
+    } else if (action === "logout") {
       clearStoredTvTokens();
       Promise.all([
         fetch("/api/tv/logout", { method: "POST", credentials: "same-origin" }).catch(() => {}),
@@ -563,11 +602,17 @@
     }
   }
 
-  drawerItems.forEach((btn, i) => {
-    btn.addEventListener("click", () => {
+  drawerControls.forEach((el, i) => {
+    el.addEventListener("focus", () => {
       drawerIdx = i;
-      activateDrawerItem(i);
+      drawerControls.forEach((c, ci) => c.classList.toggle("focused", drawerOpen && ci === drawerIdx));
     });
+    if (el.dataset.action) {
+      el.addEventListener("click", () => {
+        drawerIdx = i;
+        activateDrawerAction(el.dataset.action);
+      });
+    }
   });
 
   hintPillEl.addEventListener("click", () => {
@@ -583,7 +628,8 @@
 
   async function applyDrawerKey() {
     const code = drawerCodeInput.value.trim().toUpperCase();
-    if (!code) { drawerMsg.textContent = "Ingresa una clave."; return; }
+    if (!code) { drawerMsg.style.color = "#fca5a5"; drawerMsg.textContent = "Ingresa una clave."; return; }
+    const tvName = drawerNameInput ? drawerNameInput.value.trim() : "";
     drawerMsg.style.color = "#d4d4d8";
     drawerMsg.textContent = "Validando…";
     try {
@@ -591,7 +637,7 @@
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code, name: tvSession.name || "TV" }),
+        body: JSON.stringify({ code, name: tvName }),
       });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -600,6 +646,7 @@
         return;
       }
       const tok = String(d.tv_token || "").trim();
+      const finalName = (d.tv && d.tv.name) || tvName || "TV";
       if (tok) {
         try { sessionStorage.setItem("thalix_tv_token", tok); } catch (_) {}
         const isRem = (window.ThalixAndroidTV && typeof window.ThalixAndroidTV.getRememberAccess === "function")
@@ -608,7 +655,7 @@
         if (isRem) {
           try { localStorage.setItem("thalix_tv_token", tok); } catch (_) {}
           if (window.ThalixAndroidTV && typeof window.ThalixAndroidTV.saveTvCredentials === "function") {
-            window.ThalixAndroidTV.saveTvCredentials(true, tok, code, tvSession.name || "TV");
+            window.ThalixAndroidTV.saveTvCredentials(true, tok, code, finalName);
           }
         }
       }
@@ -619,17 +666,11 @@
     }
   }
   drawerCodeApply.addEventListener("click", applyDrawerKey);
-  drawerCodeInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      applyDrawerKey();
-    }
-  });
 
-  // ---------- CONTROL REMOTO (D-PAD SIN APERTURAS ACCIDENTALES) ----------
+  // ---------- CONTROL REMOTO (D-PAD COMPLETO) ----------
   document.addEventListener("keydown", (e) => {
-    const inInput = document.activeElement && document.activeElement.tagName === "INPUT";
-    if (inInput && !["Escape", "ArrowRight"].includes(e.key)) return;
+    const activeTag = document.activeElement ? document.activeElement.tagName : "";
+    const inInput = activeTag === "INPUT";
 
     if (e.key === "0" || e.key === "ContextMenu" || e.key === "F2") {
       e.preventDefault();
@@ -637,30 +678,64 @@
       return;
     }
 
-    if (e.key === "Escape" || e.key === "Backspace") {
-      e.preventDefault();
-      if (drawerOpen) { closeDrawer(); return; }
-      if (topBarFocused) { topBarFocused = false; highlightSelectedTile(); return; }
-      if (localFocus.pcId) { clearLocalFocus(); renderGrid(true); updateFocusCountdown(); }
+    if (drawerOpen) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        focusDrawerIndex(drawerIdx + 1);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        focusDrawerIndex(drawerIdx - 1);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeDrawer();
+        return;
+      }
+      if (e.key === "Backspace" && !inInput) {
+        e.preventDefault();
+        closeDrawer();
+        return;
+      }
+      if (e.key === "ArrowRight" && !inInput) {
+        e.preventDefault();
+        closeDrawer();
+        return;
+      }
+      if (e.key === "Enter") {
+        if (document.activeElement === drawerCodeInput) {
+          e.preventDefault();
+          if (drawerCodeInput.value.trim().length >= 6) applyDrawerKey();
+          else focusDrawerIndex(drawerIdx + 1);
+          return;
+        }
+        if (drawerNameInput && document.activeElement === drawerNameInput) {
+          e.preventDefault();
+          focusDrawerIndex(drawerIdx + 1);
+          return;
+        }
+        if (document.activeElement === drawerCodeApply) {
+          e.preventDefault();
+          applyDrawerKey();
+          return;
+        }
+        const curEl = drawerControls[drawerIdx];
+        if (curEl && curEl.dataset.action) {
+          e.preventDefault();
+          activateDrawerAction(curEl.dataset.action);
+        }
+      }
       return;
     }
 
-    if (drawerOpen) {
-      if (e.key === "ArrowRight") {
-        e.preventDefault();
-        closeDrawer();
-      } else if (e.key === "ArrowDown") {
-        e.preventDefault();
-        drawerIdx = (drawerIdx + 1) % drawerItems.length;
-        syncDrawerUI();
-      } else if (e.key === "ArrowUp") {
-        e.preventDefault();
-        drawerIdx = (drawerIdx - 1 + drawerItems.length) % drawerItems.length;
-        syncDrawerUI();
-      } else if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        activateDrawerItem(drawerIdx);
-      }
+    if (inInput) return;
+
+    if (e.key === "Escape" || e.key === "Backspace") {
+      e.preventDefault();
+      if (topBarFocused) { topBarFocused = false; highlightSelectedTile(); return; }
+      if (localFocus.pcId) { clearLocalFocus(); renderGrid(true); updateFocusCountdown(); }
       return;
     }
 
@@ -793,10 +868,12 @@
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
       if (msg.type === "init") {
+        if (typeof msg.paired === "boolean") tvSession.paired = msg.paired;
         if (msg.tv_id) tvSession.tv_id = msg.tv_id;
         pcMap.clear();
         (msg.pcs || []).forEach((p) => pcMap.set(p.pc_id, p));
         if (msg.tv_config) tvConfig = Object.assign(tvConfig, msg.tv_config);
+        syncDrawerUI();
         renderGrid(true);
         updateFocusCountdown();
       } else if (msg.type === "pc_status" && msg.pc) {

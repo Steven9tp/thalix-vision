@@ -193,7 +193,6 @@
         <div id="tv-gate-err" class="tv-err" hidden></div>
         <button type="submit" class="tv-btn-white" id="tv-gate-submit">Ingresar</button>
       </form>
-      <button type="button" id="tv-gate-net-btn" class="tv-btn-ghost" hidden>Red / Puerto</button>
     </section>
   </main>
 
@@ -207,10 +206,7 @@
     const portLbl = document.getElementById('tv-port-lbl');
     portLbl.textContent = window.location.port || (window.location.protocol === 'https:' ? '443' : '80');
 
-    const netBtn = document.getElementById('tv-gate-net-btn');
-    if (window.ThalixAndroidTV && typeof window.ThalixAndroidTV.openNetworkSetup === 'function') {
-      netBtn.hidden = false;
-      netBtn.addEventListener('click', () => window.ThalixAndroidTV.openNetworkSetup());
+    if (window.ThalixAndroidTV) {
       if (typeof window.ThalixAndroidTV.getSavedTvInfo === 'function') {
         try {
           const info = JSON.parse(window.ThalixAndroidTV.getSavedTvInfo() || '{}');
@@ -311,7 +307,16 @@
             window.ThalixAndroidTV.setRememberAccess(remember);
           }
         }
-        window.location.href = '/tv';
+        let savedTok = '';
+        if (remember) {
+          if (window.ThalixAndroidTV && typeof window.ThalixAndroidTV.getTvToken === 'function') {
+            try { savedTok = String(window.ThalixAndroidTV.getTvToken() || '').trim(); } catch (_) {}
+          }
+          if (!savedTok) {
+            try { savedTok = String(localStorage.getItem('thalix_tv_token') || '').trim(); } catch (_) {}
+          }
+        }
+        window.location.href = savedTok ? `/tv?token=${encodeURIComponent(savedTok)}` : '/tv';
       } catch (_) {
         errEl.textContent = 'No se pudo conectar con el servidor.';
         errEl.hidden = false;
