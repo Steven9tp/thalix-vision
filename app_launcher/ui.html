@@ -493,11 +493,17 @@
                 <div class="divider"></div>
                 <div class="row-actions">
                   <button type="button" class="btn-outline" data-go-bg>Segundo plano</button>
+                  <span id="cli-app-ver" style="font-size:0.78rem;color:#71717a;margin-left:auto;">v4.1.0</span>
                 </div>
                 <div class="feedback" id="cli-sys-msg"></div>
               </div>
             </div>
           </section>
+
+          <div id="cli-update-banner" hidden style="position:fixed;right:18px;bottom:18px;z-index:50;background:#111111;color:#ffffff;padding:12px 16px;border-radius:14px;display:flex;align-items:center;gap:12px;box-shadow:0 12px 28px rgba(0,0,0,0.28);">
+            <span id="cli-update-text" style="font-size:0.86rem;font-weight:700;">Actualización disponible</span>
+            <button type="button" id="btn-cli-apply-update" style="border:0;background:#ffffff;color:#111111;padding:7px 14px;border-radius:999px;font-size:0.8rem;font-weight:800;cursor:pointer;">Actualizar ahora</button>
+          </div>
 
           <!-- PERFIL -->
           <section id="tab-profile" class="tab-pane" hidden>
@@ -818,6 +824,8 @@
       pause.disabled = !st.agent_running;
       $('cli-autostart').checked = Boolean(st.autostart);
       $('prof-remember-creds').checked = Boolean(st.remember_credentials);
+      const verEl = $('cli-app-ver');
+      if (verEl && st.app_version) verEl.textContent = `v${st.app_version}`;
       renderHw(st.pc_info || {}, cfg);
 
       if (user) {
@@ -833,6 +841,39 @@
       if (document.activeElement !== $('cfg-quality-preset')) $('cfg-quality-preset').value = cfg.quality_preset || 'balanced';
     }
 
+    let cliUpdateBusy = false;
+    let cliUpdateTick = 0;
+
+    async function checkLocalUpdate() {
+      if (cliUpdateBusy) return;
+      try {
+        const u = await api('/api/local/check-update');
+        const banner = $('cli-update-banner');
+        const txt = $('cli-update-text');
+        if (banner && u && u.ok && u.update_available) {
+          if (txt) txt.textContent = `Actualización disponible (v${u.remote_version})`;
+          banner.hidden = false;
+        } else if (banner) {
+          banner.hidden = true;
+        }
+      } catch (_) {}
+    }
+
+    $('btn-cli-apply-update')?.addEventListener('click', async () => {
+      const btn = $('btn-cli-apply-update');
+      const txt = $('cli-update-text');
+      cliUpdateBusy = true;
+      if (btn) { btn.disabled = true; btn.textContent = 'Actualizando...'; }
+      if (txt) txt.textContent = 'Descargando e instalando...';
+      try {
+        await api('/api/local/apply-update', { body: {} });
+      } catch (ex) {
+        cliUpdateBusy = false;
+        if (btn) { btn.disabled = false; btn.textContent = 'Reintentar'; }
+        if (txt) txt.textContent = ex.message || 'Error al actualizar';
+      }
+    });
+
     async function enterClient() {
       try {
         if (window.outerWidth < 1080 || window.outerHeight < 660) {
@@ -846,12 +887,15 @@
       showView('client');
       renderClient(st);
       refreshClientPnl();
+      checkLocalUpdate();
       if (pollTimer) clearInterval(pollTimer);
       pollTimer = setInterval(async () => {
         const fresh = await fetchState();
         if (!fresh || !fresh.session) { goToStart(); return; }
         renderClient(fresh);
         refreshClientPnl();
+        cliUpdateTick += 1;
+        if (cliUpdateTick % 12 === 0) checkLocalUpdate();
       }, 2500);
     }
 

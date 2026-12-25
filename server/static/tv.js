@@ -593,6 +593,16 @@
         drawerMsg.style.color = "#d4d4d8";
         drawerMsg.textContent = `Conectado a ${window.location.host}`;
       }
+    } else if (action === "update") {
+      if (tvPendingUpdateUrl) {
+        drawerMsg.style.color = "#d4d4d8";
+        drawerMsg.textContent = "Descargando actualización...";
+        if (window.ThalixAndroidTV && typeof window.ThalixAndroidTV.downloadAndInstallUpdate === "function") {
+          window.ThalixAndroidTV.downloadAndInstallUpdate(tvPendingUpdateUrl);
+        } else {
+          window.location.href = tvPendingUpdateUrl;
+        }
+      }
     } else if (action === "logout") {
       clearStoredTvTokens();
       Promise.all([
@@ -899,6 +909,8 @@
         updateFocusCountdown();
       } else if (msg.type === "tv_session_sync") {
         loadTvSession();
+      } else if (msg.type === "app_update") {
+        applyTvUpdateInfo(msg);
       } else if (msg.type === "frame" && msg.pc_id && msg.data) {
         updateFrameInPlace(msg.pc_id, msg.data, msg.format || "jpeg");
       }
@@ -920,7 +932,52 @@
     });
   }
 
+  let tvPendingUpdateUrl = "";
+  function cmpVer(a, b) {
+    const pa = String(a || "0").replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+    const pb = String(b || "0").replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+      const d = (pa[i] || 0) - (pb[i] || 0);
+      if (d !== 0) return d;
+    }
+    return 0;
+  }
+  function applyTvUpdateInfo(data) {
+    const tvInfo = data && data.targets && data.targets.tv;
+    const pill = document.getElementById("tv-update-pill");
+    const opt = document.getElementById("tv-opt-update");
+    const val = document.getElementById("tv-val-update");
+    const localVer = (window.ThalixAndroidTV && typeof window.ThalixAndroidTV.getAppVersion === "function")
+      ? window.ThalixAndroidTV.getAppVersion()
+      : "4.1.0";
+    if (tvInfo && tvInfo.available && cmpVer(tvInfo.version, localVer) > 0) {
+      tvPendingUpdateUrl = `${window.location.origin}${tvInfo.download_url}`;
+      if (pill) { pill.textContent = `Actualizar v${tvInfo.version}`; pill.hidden = false; }
+      if (opt) opt.hidden = false;
+      if (val) val.textContent = `v${tvInfo.version}`;
+    } else {
+      tvPendingUpdateUrl = "";
+      if (pill) pill.hidden = true;
+      if (opt) opt.hidden = true;
+    }
+  }
+  async function checkTvUpdate() {
+    try {
+      const r = await fetch("/api/update/latest");
+      if (r.ok) applyTvUpdateInfo(await r.json());
+    } catch {}
+  }
+  window.__thalixUpdateError = (m) => {
+    drawerMsg.style.color = "#fca5a5";
+    drawerMsg.textContent = m || "Error al actualizar.";
+  };
+  document.getElementById("tv-update-pill")?.addEventListener("click", () => {
+    openDrawer();
+  });
+
   window.addEventListener("resize", () => renderGrid(true));
   loadTvSession();
+  checkTvUpdate();
+  setInterval(checkTvUpdate, 60000);
   connect();
 })();

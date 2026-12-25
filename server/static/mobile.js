@@ -653,6 +653,8 @@
         renderPendingMobile();
         renderScreens();
         renderDevices();
+      } else if (msg.type === "app_update") {
+        applyMobUpdateInfo(msg);
       } else if (msg.type === "frame" && msg.pc_id && msg.data) {
         const p = pcs.get(msg.pc_id);
         if (p) { p.frame = msg.data; p.frame_format = msg.format || "jpeg"; p.online = true; }
@@ -1085,5 +1087,49 @@
     });
   });
 
+  let mobPendingUpdateUrl = "";
+  function cmpMobVer(a, b) {
+    const pa = String(a || "0").replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+    const pb = String(b || "0").replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+      const d = (pa[i] || 0) - (pb[i] || 0);
+      if (d !== 0) return d;
+    }
+    return 0;
+  }
+  function applyMobUpdateInfo(data) {
+    const info = data && data.targets && data.targets.mobile;
+    const banner = document.getElementById("mob-update-banner");
+    const txt = document.getElementById("mob-update-text");
+    const localVer = (window.ThalixAndroidMobile && typeof window.ThalixAndroidMobile.getAppVersion === "function")
+      ? window.ThalixAndroidMobile.getAppVersion()
+      : "4.1.0";
+    if (info && info.available && cmpMobVer(info.version, localVer) > 0) {
+      mobPendingUpdateUrl = `${window.location.origin}${info.download_url}`;
+      if (txt) txt.textContent = `Actualización disponible (v${info.version})`;
+      if (banner) banner.hidden = false;
+    } else {
+      mobPendingUpdateUrl = "";
+      if (banner) banner.hidden = true;
+    }
+  }
+  async function checkMobUpdate() {
+    try {
+      const d = await api("/api/update/latest");
+      applyMobUpdateInfo(d);
+    } catch (_) {}
+  }
+  window.__thalixUpdateError = (m) => showMobToast(m || "Error al actualizar", true);
+  document.getElementById("mob-btn-apply-update")?.addEventListener("click", () => {
+    if (!mobPendingUpdateUrl) return;
+    showMobToast("Descargando actualización...");
+    if (window.ThalixAndroidMobile && typeof window.ThalixAndroidMobile.downloadAndInstallUpdate === "function") {
+      window.ThalixAndroidMobile.downloadAndInstallUpdate(mobPendingUpdateUrl);
+    } else {
+      window.location.href = mobPendingUpdateUrl;
+    }
+  });
+
   init();
+  checkMobUpdate();
 })();

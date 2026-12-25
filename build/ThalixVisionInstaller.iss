@@ -1,5 +1,5 @@
 #define MyAppName "Thalix Vision"
-#define MyAppVersion "4.0.0"
+#define MyAppVersion "4.1.0"
 #define MyAppPublisher "Thalix"
 #define MyAppExeName "ThalixVision.exe"
 
@@ -46,6 +46,7 @@ Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Thalix Visi
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Thalix Vision Puerto 8080"""; Flags: runhidden waituntilterminated
 Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Thalix Vision Puerto 8080"" dir=in action=allow protocol=TCP localport=8080 profile=any enable=yes"; Flags: runhidden waituntilterminated
 Filename: "{app}\{#MyAppExeName}"; Description: "Abrir Thalix Vision ahora"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait postinstall skipifnotsilent
 
 [UninstallRun]
 Filename: "taskkill"; Parameters: "/F /IM {#MyAppExeName}"; RunOnceId: "KillThalixVision"; Flags: runhidden waituntilterminated
@@ -59,4 +60,20 @@ var
 begin
   Exec('taskkill.exe', '/F /IM ThalixVision.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Result := '';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  UpdatesDir, DestExe, MetaFile: String;
+begin
+  if CurStep = ssPostInstall then
+  begin
+    UpdatesDir := ExpandConstant('{app}\updates');
+    ForceDirectories(UpdatesDir);
+    DestExe := UpdatesDir + '\Instalar_Thalix_Vision.exe';
+    if CompareText(ExpandConstant('{srcexe}'), DestExe) <> 0 then
+      FileCopy(ExpandConstant('{srcexe}'), DestExe, False);
+    MetaFile := UpdatesDir + '\meta_pc.json';
+    SaveStringToFile(MetaFile, '{"version":"{#MyAppVersion}"}', False);
+  end;
 end;

@@ -100,6 +100,8 @@ CROSS_ORIGIN_PATHS = {
     "/api/local/switch-server",
     "/api/local/credentials",
     "/api/local/logout",
+    "/api/local/check-update",
+    "/api/local/apply-update",
 }
 
 
@@ -157,6 +159,19 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
+
+try:
+    from version import APP_VERSION  # noqa: E402
+except Exception:
+    APP_VERSION = "4.1.0"
+
+
+def _version_tuple(v: str) -> tuple[int, ...]:
+    nums: list[int] = []
+    for part in str(v or "").strip().lstrip("vV").split("."):
+        digits = "".join(ch for ch in part if ch.isdigit())
+        nums.append(int(digits) if digits else 0)
+    return tuple(nums or [0])
 
 server_instance: uvicorn.Server | None = None
 server_thread: threading.Thread | None = None
@@ -701,6 +716,7 @@ async def local_state() -> JSONResponse:
     return JSONResponse(
         {
             "config": safe_cfg,
+            "app_version": APP_VERSION,
             "remember_credentials": bool(cfg.get("remember_credentials", False)),
             "saved_user": str(cfg.get("saved_user") or "") if cfg.get("remember_credentials") else "",
             "saved_password": str(cfg.get("saved_password") or "") if cfg.get("remember_credentials") else "",
@@ -735,7 +751,110 @@ async def local_state() -> JSONResponse:
 
 @app.get("/api/local/ping")
 async def local_ping() -> JSONResponse:
-    return JSONResponse({"ok": True, "app": "Thalix Vision"})
+    return JSONResponse({"ok": True, "app": "Thalix Vision", "version": APP_VERSION})
+
+
+def _update_server_target() -> tuple[str, int]:
+    cfg = load_local_config()
+    if current_local_session:
+        ip = str(current_local_session.get("server_ip") or cfg.get("server_ip") or "127.0.0.1").strip()
+        port = int(current_local_session.get("server_port") or cfg.get("server_port") or 8080)
+        return ip or "127.0.0.1", port
+    return str(cfg.get("server_ip") or "127.0.0.1").strip() or "127.0.0.1", int(cfg.get("server_port") or 8080)
+
+
+@app.get("/api/local/check-update")
+async def local_check_update() -> JSONResponse:
+    ip, port = _update_server_target()
+    try:
+        with urllib.request.urlopen(f"http://{ip}:{port}/api/update/latest", timeout=3) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return JSONResponse({
+            "ok": False,
+            "local_version": APP_VERSION,
+            "remote_version": APP_VERSION,
+            "update_available": False,
+            "available": False,
+            "is_host": _is_local_target_ip(ip),
+        })
+    pc_info = (data.get("targets") or {}).get("pc") or data
+    remote_ver = str(pc_info.get("version") or data.get("version") or APP_VERSION)
+    avail = bool(pc_info.get("available"))
+    upd_avail = avail and (_version_tuple(remote_ver) > _version_tuple(APP_VERSION))
+    return JSONResponse({
+        "ok": True,
+        "local_version": APP_VERSION,
+        "remote_version": remote_ver,
+        "update_available": upd_avail,
+        "available": avail,
+        "sha256": str(pc_info.get("sha256") or ""),
+        "size": int(pc_info.get("size") or 0),
+        "notes": str(pc_info.get("notes") or ""),
+        "is_host": _is_local_target_ip(ip),
+    })
+
+
+@app.post("/api/local/apply-update")
+async def local_apply_update() -> JSONResponse:
+    import hashlib as _hashlib
+
+    ip, port = _update_server_target()
+    try:
+        with urllib.request.urlopen(f"http://{ip}:{port}/api/update/latest", timeout=4) as resp:
+            meta = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=503, detail="No se pudo consultar la actualización en el servidor.")
+
+    pc_info = (meta.get("targets") or {}).get("pc") or meta
+    if not pc_info.get("available"):
+        raise HTTPException(status_code=404, detail="El servidor no tiene un instalador disponible.")
+    expected_sha = str(pc_info.get("sha256") or "").strip().lower()
+
+    upd_dir = USER_STATE_DIR / "data" / "updates"
+    upd_dir.mkdir(parents=True, exist_ok=True)
+    pending_exe = upd_dir / "Instalar_Thalix_Vision_pending.exe"
+    tmp_exe = upd_dir / "Instalar_Thalix_Vision_pending.tmp"
+
+    def _download() -> str:
+        h = _hashlib.sha256()
+        with urllib.request.urlopen(f"http://{ip}:{port}/api/update/download/pc", timeout=60) as r:
+            with tmp_exe.open("wb") as out:
+                while True:
+                    chunk = r.read(256 * 1024)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    h.update(chunk)
+        os.replace(tmp_exe, pending_exe)
+        return h.hexdigest().lower()
+
+    try:
+        actual_sha = await asyncio.to_thread(_download)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Error descargando actualización: {exc}")
+
+    if expected_sha and actual_sha != expected_sha:
+        try:
+            pending_exe.unlink(missing_ok=True)
+        except Exception:
+            pass
+        raise HTTPException(status_code=500, detail="El archivo descargado está incompleto o corrupto.")
+
+    try:
+        params = "/SILENT /NORESTART /CLOSEAPPLICATIONS"
+        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", str(pending_exe), params, str(upd_dir), 1)
+        if int(ret) <= 32:
+            subprocess.Popen([str(pending_exe), "/SILENT", "/NORESTART", "/CLOSEAPPLICATIONS"])
+    except Exception:
+        subprocess.Popen([str(pending_exe), "/SILENT", "/NORESTART", "/CLOSEAPPLICATIONS"])
+
+    def _delayed_exit() -> None:
+        time.sleep(1.2)
+        os._exit(0)
+
+    threading.Thread(target=_delayed_exit, daemon=True).start()
+    return JSONResponse({"ok": True, "message": "Instalando actualización..."})
 
 
 def _current_admin_mode() -> str:

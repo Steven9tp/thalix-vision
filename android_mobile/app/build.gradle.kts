@@ -11,8 +11,8 @@ android {
         applicationId = "com.thalix.vision.mobile"
         minSdk = 23
         targetSdk = 34
-        versionCode = 1
-        versionName = "4.0.0"
+        versionCode = 2
+        versionName = "4.1.0"
     }
 
     buildTypes {

@@ -243,6 +243,7 @@ function switchAdminSettingsTab(tabKey) {
     if (currentAdminSettingsTab === "screen") loadAdminOwnApis();
   } else if (currentAdminSettingsTab === "system") {
     loadLocalServerState(true);
+    loadUpdateStatus();
   }
 }
 
@@ -1018,6 +1019,7 @@ async function initSession() {
     }
     loadNetworkInfo();
     loadLocalServerState();
+    checkAdminLocalUpdate();
     connectWebSocket();
   } catch {
     window.location.href = "/login";
@@ -1753,6 +1755,9 @@ function connectWebSocket() {
       removeCard(msg.pc_id, false);
       renderPending();
       renderEqManagementList();
+    } else if (msg.type === "app_update") {
+      renderUpdateStatus(msg);
+      checkAdminLocalUpdate();
     } else if (msg.type === "frame" && msg.pc_id && msg.data) {
       updateFrame(msg.pc_id, msg.data, msg.format);
     }
@@ -2339,6 +2344,114 @@ document.getElementById("btn-adm-my-save")?.addEventListener("click", async () =
     }
   } catch {
     if (msgEl) { msgEl.style.color = "#991b1b"; msgEl.textContent = "Error de conexión."; }
+  }
+});
+
+// ====== ACTUALIZACIONES EN RED LOCAL (PC, TV, MÓVIL) ======
+let pendingUploadTarget = "pc";
+
+function renderUpdateStatus(data) {
+  if (!data) return;
+  const svEl = document.getElementById("upd-server-ver");
+  if (svEl && data.server_version) svEl.textContent = `v${data.server_version}`;
+  const t = data.targets || {};
+  const fmt = (label, info) => {
+    if (!info || !info.available) return `${label}: Sin archivo`;
+    const mb = (Number(info.size || 0) / (1024 * 1024)).toFixed(1);
+    return `${label}: v${info.version} (${mb} MB)`;
+  };
+  const sPc = document.getElementById("upd-status-pc");
+  const sTv = document.getElementById("upd-status-tv");
+  const sMob = document.getElementById("upd-status-mobile");
+  if (sPc) sPc.textContent = fmt("PC (.exe)", t.pc);
+  if (sTv) sTv.textContent = fmt("TV (.apk)", t.tv);
+  if (sMob) sMob.textContent = fmt("Celular (.apk)", t.mobile);
+}
+
+async function loadUpdateStatus() {
+  try {
+    const res = await fetch("/api/update/latest");
+    if (res.ok) renderUpdateStatus(await res.json());
+  } catch {}
+}
+
+async function checkAdminLocalUpdate() {
+  try {
+    const res = await fetch(`${LOCAL_API}/api/local/check-update`);
+    if (!res.ok) return;
+    const u = await res.json();
+    const banner = document.getElementById("adm-update-banner");
+    const txt = document.getElementById("adm-update-text");
+    if (banner && u && u.ok && u.update_available && !u.is_host) {
+      if (txt) txt.textContent = `Nueva versión disponible en la PC madre (v${u.remote_version})`;
+      banner.style.display = "flex";
+    } else if (banner) {
+      banner.style.display = "none";
+    }
+  } catch {}
+}
+
+const updFileInput = document.getElementById("upd-file-input");
+function triggerUpdateUpload(target, acceptExt) {
+  pendingUploadTarget = target;
+  if (!updFileInput) return;
+  updFileInput.accept = acceptExt;
+  updFileInput.value = "";
+  updFileInput.click();
+}
+document.getElementById("btn-upd-pc")?.addEventListener("click", () => triggerUpdateUpload("pc", ".exe"));
+document.getElementById("btn-upd-tv")?.addEventListener("click", () => triggerUpdateUpload("tv", ".apk"));
+document.getElementById("btn-upd-mobile")?.addEventListener("click", () => triggerUpdateUpload("mobile", ".apk"));
+
+updFileInput?.addEventListener("change", async () => {
+  const file = updFileInput.files && updFileInput.files[0];
+  if (!file) return;
+  const ver = (document.getElementById("upd-ver-input")?.value || "").trim();
+  setSrvMsg("upd-msg", `Subiendo ${file.name}...`);
+  try {
+    const headers = { "Content-Type": "application/octet-stream" };
+    if (ver) headers["X-Update-Version"] = ver;
+    const res = await fetch(`/api/update/upload/${encodeURIComponent(pendingUploadTarget)}`, {
+      method: "POST",
+      headers,
+      body: file,
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setSrvMsg("upd-msg", d.detail || "No se pudo subir el archivo.", false);
+      return;
+    }
+    renderUpdateStatus(d);
+    setSrvMsg("upd-msg", `✓ Publicado v${d.version} (${pendingUploadTarget.toUpperCase()}) y notificado en red.`, true);
+  } catch {
+    setSrvMsg("upd-msg", "Error de conexión subiendo el archivo.", false);
+  }
+});
+
+document.getElementById("btn-upd-notify")?.addEventListener("click", async () => {
+  setSrvMsg("upd-msg", "Notificando a los equipos...");
+  try {
+    const res = await fetch("/api/update/notify", { method: "POST" });
+    const d = await res.json().catch(() => ({}));
+    if (res.ok) {
+      setSrvMsg("upd-msg", `✓ Aviso enviado (${d.notified_agents || 0} PCs, ${d.notified_tvs || 0} TVs).`, true);
+    } else {
+      setSrvMsg("upd-msg", d.detail || "Error al notificar.", false);
+    }
+  } catch {
+    setSrvMsg("upd-msg", "Error de conexión.", false);
+  }
+});
+
+document.getElementById("btn-adm-apply-update")?.addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  btn.textContent = "Actualizando...";
+  try {
+    await fetch(`${LOCAL_API}/api/local/apply-update`, { method: "POST" });
+  } catch {
+    btn.disabled = false;
+    btn.textContent = "Reintentar";
   }
 });
 

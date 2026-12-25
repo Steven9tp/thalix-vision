@@ -33,8 +33,98 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 if str(SERVER_CODE_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_CODE_DIR))
+if str(SERVER_CODE_DIR.parent) not in sys.path:
+    sys.path.insert(0, str(SERVER_CODE_DIR.parent))
 
 from auth import AuthManager  # noqa: E402
+try:
+    from version import APP_VERSION  # noqa: E402
+except Exception:
+    APP_VERSION = "4.1.0"
+
+UPDATES_DIR = DATA_DIR / "updates"
+UPDATES_DIR.mkdir(parents=True, exist_ok=True)
+UPDATE_TARGETS: dict[str, tuple[str, bytes, str]] = {
+    "pc": ("Instalar_Thalix_Vision.exe", b"MZ", "application/octet-stream"),
+    "tv": ("Thalix_Vision_TV.apk", b"PK", "application/vnd.android.package-archive"),
+    "mobile": ("Thalix_Vision_Movil.apk", b"PK", "application/vnd.android.package-archive"),
+}
+_update_hash_cache: dict[str, tuple[float, int, str]] = {}
+
+
+def _file_sha256_cached(path: Path) -> str:
+    st = path.stat()
+    key = str(path)
+    cached = _update_hash_cache.get(key)
+    if cached and cached[0] == st.st_mtime and cached[1] == st.st_size:
+        return cached[2]
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    digest = h.hexdigest()
+    _update_hash_cache[key] = (st.st_mtime, st.st_size, digest)
+    return digest
+
+
+def _resolve_installer(target: str) -> tuple[Path | None, dict[str, Any]]:
+    spec = UPDATE_TARGETS.get(target)
+    if not spec:
+        return None, {"available": False, "version": APP_VERSION, "sha256": "", "size": 0, "download_url": "", "notes": ""}
+    filename, _, _ = spec
+    candidates: list[tuple[Path, Path]] = [
+        (UPDATES_DIR / filename, UPDATES_DIR / f"meta_{target}.json"),
+    ]
+    if getattr(sys, "frozen", False):
+        exe_upd = Path(sys.executable).resolve().parent / "updates"
+        candidates.append((exe_upd / filename, exe_upd / f"meta_{target}.json"))
+    else:
+        candidates.append((SERVER_CODE_DIR.parent / "dist" / filename, UPDATES_DIR / f"meta_{target}.json"))
+
+    for fpath, mpath in candidates:
+        if fpath.exists() and fpath.is_file() and fpath.stat().st_size > 0:
+            meta: dict[str, Any] = {}
+            if mpath.exists():
+                try:
+                    meta = json.loads(mpath.read_text(encoding="utf-8"))
+                except Exception:
+                    meta = {}
+            ver = str(meta.get("version") or APP_VERSION).strip() or APP_VERSION
+            notes = str(meta.get("notes") or "").strip()
+            sha = _file_sha256_cached(fpath)
+            size = int(fpath.stat().st_size)
+            return fpath, {
+                "available": True,
+                "version": ver,
+                "sha256": sha,
+                "size": size,
+                "download_url": f"/api/update/download/{target}",
+                "notes": notes,
+            }
+    return None, {
+        "available": False,
+        "version": APP_VERSION,
+        "sha256": "",
+        "size": 0,
+        "download_url": f"/api/update/download/{target}",
+        "notes": "",
+    }
+
+
+def _build_update_payload() -> dict[str, Any]:
+    targets = {t: _resolve_installer(t)[1] for t in UPDATE_TARGETS}
+    pc_info = targets["pc"]
+    return {
+        "ok": True,
+        "server_version": APP_VERSION,
+        "available": pc_info["available"],
+        "version": pc_info["version"],
+        "sha256": pc_info["sha256"],
+        "size": pc_info["size"],
+        "download_url": pc_info["download_url"],
+        "notes": pc_info["notes"],
+        "targets": targets,
+    }
 
 SESSION_COOKIE = "thalix_session"
 TV_COOKIE = "thalix_tv_code"
@@ -1776,12 +1866,92 @@ async def api_health() -> JSONResponse:
         {
             "ok": True,
             "service": "Thalix Vision",
-            "version": "3.1.0",
+            "version": APP_VERSION,
             "hostname": socket.gethostname(),
             "lan_ips": get_lan_ips(),
             "port": CURRENT_PORT,
         }
     )
+
+
+# ====== ACTUALIZACIONES AUTOMÁTICAS EN RED LOCAL (PC, TV, MÓVIL) ======
+@app.get("/api/update/latest")
+async def api_update_latest() -> JSONResponse:
+    return JSONResponse(_build_update_payload())
+
+
+@app.get("/api/update/download/{target}")
+async def api_update_download(target: str) -> Any:
+    t = target.strip().lower()
+    if t not in UPDATE_TARGETS:
+        raise HTTPException(status_code=404, detail="Plataforma no válida.")
+    fpath, _ = _resolve_installer(t)
+    if not fpath:
+        raise HTTPException(status_code=404, detail="Instalador no disponible en el servidor.")
+    filename, _, mime = UPDATE_TARGETS[t]
+    return FileResponse(fpath, filename=filename, media_type=mime)
+
+
+async def _broadcast_update_notice(target: str = "all") -> tuple[int, int]:
+    payload = {"type": "app_update", "target": target, **_build_update_payload()}
+    raw = json.dumps(payload)
+    notified_agents = 0
+    for st in list(pcs.values()):
+        if st.websocket:
+            try:
+                await st.websocket.send_text(raw)
+                notified_agents += 1
+            except Exception:
+                pass
+    await broadcast_to_masters(payload)
+    await broadcast_to_tvs(payload)
+    return notified_agents, len(tv_clients)
+
+
+@app.post("/api/update/upload")
+@app.post("/api/update/upload/{target}")
+async def api_update_upload(request: Request, target: str = "pc") -> JSONResponse:
+    require_session(request, {"admin"})
+    t = target.strip().lower()
+    if t not in UPDATE_TARGETS:
+        raise HTTPException(status_code=400, detail="Destino inválido (usa pc, tv o mobile).")
+    filename, magic, _ = UPDATE_TARGETS[t]
+    body = await request.body()
+    if not body or len(body) < 16 or not body.startswith(magic):
+        raise HTTPException(status_code=400, detail=f"Archivo inválido para {t.upper()}.")
+    UPDATES_DIR.mkdir(parents=True, exist_ok=True)
+    tmp_path = UPDATES_DIR / f"{filename}.tmp"
+    dest_path = UPDATES_DIR / filename
+    tmp_path.write_bytes(body)
+    os.replace(tmp_path, dest_path)
+
+    ver = (request.headers.get("X-Update-Version") or "").strip()[:32] or APP_VERSION
+    notes = (request.headers.get("X-Update-Notes") or "").strip()[:200]
+    meta_path = UPDATES_DIR / f"meta_{t}.json"
+    meta_path.write_text(json.dumps({"version": ver, "notes": notes, "updated_at": time.time()}, indent=2), encoding="utf-8")
+
+    _, info = _resolve_installer(t)
+    notified_agents, notified_tvs = await _broadcast_update_notice(t)
+    return JSONResponse({
+        "ok": True,
+        "target": t,
+        "notified_agents": notified_agents,
+        "notified_tvs": notified_tvs,
+        **info,
+        "targets": _build_update_payload()["targets"],
+    })
+
+
+@app.post("/api/update/notify")
+async def api_update_notify(request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    notified_agents, notified_tvs = await _broadcast_update_notice("all")
+    return JSONResponse({
+        "ok": True,
+        "notified_agents": notified_agents,
+        "notified_tvs": notified_tvs,
+        "targets": _build_update_payload()["targets"],
+    })
 
 
 @app.get("/api/info")

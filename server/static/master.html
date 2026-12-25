@@ -252,6 +252,11 @@
           </div>
         </div>
 
+        <div id="adm-update-banner" style="display: none; align-items: center; justify-content: space-between; gap: 12px; background: #111111; color: #ffffff; padding: 10px 16px; border-radius: 12px; margin-bottom: 12px;">
+          <span id="adm-update-text" style="font-size: 0.86rem; font-weight: 700;">Actualización disponible</span>
+          <button id="btn-adm-apply-update" type="button" class="btn-mini" style="background: #ffffff; color: #111111;">Actualizar ahora</button>
+        </div>
+
         <section id="pending-section" class="pending-section" style="display: none;">
           <div class="pending-header">Equipos solicitando conexión</div>
           <div id="pending-list" class="pending-list"></div>
@@ -612,6 +617,27 @@
               <button id="btn-system-reset" type="button" class="btn-action btn-coral">Empezar desde cero</button>
             </div>
             <div id="srv-sys-msg" class="modal-msg" style="font-weight: 600;"></div>
+            <div class="divider-light"></div>
+            <div style="display: flex; flex-direction: column; gap: 8px;">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+                <strong style="font-size: 0.9rem;">Actualizaciones en red (LAN)</strong>
+                <span id="upd-server-ver" class="pill pill-clock">v4.1.0</span>
+              </div>
+              <div style="font-size: 0.78rem; color: #52525b; display: flex; flex-direction: column; gap: 3px;">
+                <span id="upd-status-pc">PC (.exe): —</span>
+                <span id="upd-status-tv">TV (.apk): —</span>
+                <span id="upd-status-mobile">Celular (.apk): —</span>
+              </div>
+              <input id="upd-ver-input" type="text" class="modal-input" placeholder="Versión a publicar (ej. 4.2.0)" />
+              <input id="upd-file-input" type="file" hidden />
+              <div class="btn-row">
+                <button id="btn-upd-pc" type="button" class="btn-mini btn-slate">Subir PC (.exe)</button>
+                <button id="btn-upd-tv" type="button" class="btn-mini btn-slate">Subir TV (.apk)</button>
+                <button id="btn-upd-mobile" type="button" class="btn-mini btn-slate">Subir Celular (.apk)</button>
+                <button id="btn-upd-notify" type="button" class="btn-mini btn-cyan">Notificar a todos</button>
+              </div>
+              <div id="upd-msg" class="modal-msg" style="font-weight: 600;"></div>
+            </div>
           </section>
 
           <section class="panel-card">
@@ -775,6 +801,6 @@
     </div>
   </div>
 
-  <script src="/static/master.js?v=21"></script>
+  <script src="/static/master.js?v=22"></script>
 </body>
 </html>

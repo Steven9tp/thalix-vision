@@ -10,8 +10,12 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import java.io.File
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -314,6 +318,50 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
+                }
+
+                @JavascriptInterface
+                fun getAppVersion(): String {
+                    return try {
+                        packageManager.getPackageInfo(packageName, 0).versionName ?: "4.1.0"
+                    } catch (_: Exception) {
+                        "4.1.0"
+                    }
+                }
+
+                @JavascriptInterface
+                fun downloadAndInstallUpdate(downloadUrl: String) {
+                    Thread {
+                        try {
+                            val updDir = File(cacheDir, "updates").apply { mkdirs() }
+                            val apkFile = File(updDir, "Thalix_Vision_Movil.apk")
+                            val conn = (URL(downloadUrl).openConnection() as HttpURLConnection).apply {
+                                connectTimeout = 8000
+                                readTimeout = 60000
+                                requestMethod = "GET"
+                            }
+                            if (conn.responseCode != 200) throw Exception("HTTP ${conn.responseCode}")
+                            conn.inputStream.use { inp ->
+                                apkFile.outputStream().use { out -> inp.copyTo(out) }
+                            }
+                            runOnUiThread {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                                    startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                                    return@runOnUiThread
+                                }
+                                val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", apkFile)
+                                val intent = Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(uri, "application/vnd.android.package-archive")
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(intent)
+                            }
+                        } catch (_: Exception) {
+                            runOnUiThread {
+                                webView.evaluateJavascript("window.__thalixUpdateError && window.__thalixUpdateError('Error descargando actualización');", null)
+                            }
+                        }
+                    }.start()
                 }
             }, "ThalixAndroidMobile")
         }
