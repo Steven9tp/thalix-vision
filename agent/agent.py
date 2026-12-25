@@ -10,7 +10,9 @@ import io
 import json
 import queue
 import socket
+import struct
 import sys
+import threading
 import time
 import zlib
 from collections.abc import Callable
@@ -144,6 +146,105 @@ def capture_screen_jpeg_b64(sct: mss.MSS, max_width: int, quality: int) -> tuple
     return encode_jpeg_b64(img, max_width, quality), resolution
 
 
+class SystemAudioStreamer:
+    """Captura audio del sistema en Windows (WASAPI Loopback) solo cuando el servidor lo activa."""
+
+    def __init__(self, loop: asyncio.AbstractEventLoop, out_queue: asyncio.Queue[dict]) -> None:
+        self._loop = loop
+        self._out_queue = out_queue
+        self._stop_ev = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop_ev.clear()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_ev.set()
+
+    def _run(self) -> None:
+        try:
+            import pyaudiowpatch as pyaudio  # type: ignore
+        except Exception:
+            return
+        p = None
+        stream = None
+        try:
+            p = pyaudio.PyAudio()
+            loopback = p.get_default_wasapi_loopback()
+            src_rate = int(loopback["defaultSampleRate"])
+            src_ch = max(1, int(loopback["maxInputChannels"]))
+            target_rate = 16000
+            step = max(1.0, src_rate / float(target_rate))
+            chunk_frames = max(256, int(src_rate * 0.04))
+            stream = p.open(
+                format=pyaudio.paInt16,
+                channels=src_ch,
+                rate=src_rate,
+                input=True,
+                input_device_index=int(loopback["index"]),
+                frames_per_buffer=chunk_frames,
+            )
+            acc = bytearray()
+            target_bytes = 640 * 2  # 40ms @ 16kHz mono PCM16
+            while not self._stop_ev.is_set():
+                raw = stream.read(chunk_frames, exception_on_overflow=False)
+                if not raw:
+                    continue
+                total_samples = len(raw) // 2
+                samples = struct.unpack(f"<{total_samples}h", raw)
+                n_frames = total_samples // src_ch
+                out_vals: list[int] = []
+                pos = 0.0
+                while pos < n_frames:
+                    idx = int(pos) * src_ch
+                    if src_ch == 1:
+                        val = samples[idx]
+                    else:
+                        val = (samples[idx] + samples[idx + 1]) >> 1
+                    out_vals.append(val)
+                    pos += step
+                if out_vals:
+                    acc.extend(struct.pack(f"<{len(out_vals)}h", *out_vals))
+                while len(acc) >= target_bytes:
+                    piece = bytes(acc[:target_bytes])
+                    del acc[:target_bytes]
+                    msg = {
+                        "type": "audio",
+                        "sample_rate": target_rate,
+                        "channels": 1,
+                        "data": base64.b64encode(piece).decode("ascii"),
+                    }
+                    def _push(m: dict = msg) -> None:
+                        if self._out_queue.full():
+                            try:
+                                self._out_queue.get_nowait()
+                            except asyncio.QueueEmpty:
+                                pass
+                        try:
+                            self._out_queue.put_nowait(m)
+                        except asyncio.QueueFull:
+                            pass
+                    self._loop.call_soon_threadsafe(_push)
+        except Exception:
+            pass
+        finally:
+            try:
+                if stream is not None:
+                    stream.stop_stream()
+                    stream.close()
+            except Exception:
+                pass
+            try:
+                if p is not None:
+                    p.terminate()
+            except Exception:
+                pass
+
+
 async def run_agent(
     server_ip: str,
     server_port: int,
@@ -207,6 +308,17 @@ async def run_agent(
 
                     last_hash: int | None = None
                     last_frame_sent_mono = 0.0
+                    audio_queue: asyncio.Queue[dict] = asyncio.Queue(maxsize=6)
+                    audio_streamer = SystemAudioStreamer(asyncio.get_running_loop(), audio_queue)
+
+                    async def _audio_sender() -> None:
+                        try:
+                            while not _stopped():
+                                msg = await audio_queue.get()
+                                if not _paused():
+                                    await ws.send(json.dumps(msg))
+                        except Exception:
+                            pass
 
                     async def _reader() -> None:
                         nonlocal last_hash
@@ -215,7 +327,8 @@ async def run_agent(
                                 if not isinstance(raw_msg, str):
                                     continue
                                 data = json.loads(raw_msg)
-                                if data.get("type") == "agent_status":
+                                mtype = data.get("type")
+                                if mtype == "agent_status":
                                     st = str(data.get("status") or "pending")
                                     nm = str(data.get("name") or display_name)
                                     tok = str(data.get("device_token") or "")
@@ -225,10 +338,16 @@ async def run_agent(
                                         last_hash = None
                                     if on_status:
                                         on_status(st, nm)
+                                elif mtype == "audio_control":
+                                    if bool(data.get("enabled")):
+                                        audio_streamer.start()
+                                    else:
+                                        audio_streamer.stop()
                         except Exception:
                             pass
 
                     reader_task = asyncio.create_task(_reader())
+                    audio_task = asyncio.create_task(_audio_sender())
                     last_hb_mono = time.monotonic()
 
                     try:
@@ -275,11 +394,17 @@ async def run_agent(
                             except Exception as cap_exc:
                                 await ws.send(json.dumps({"type": "heartbeat", "error": str(cap_exc)}))
                             elapsed = time.perf_counter() - t0
-                            await asyncio.sleep(max(0.008, interval - elapsed))
+                            await asyncio.sleep(max(0.004, interval - elapsed))
                     finally:
+                        audio_streamer.stop()
                         reader_task.cancel()
+                        audio_task.cancel()
                         try:
                             await reader_task
+                        except (asyncio.CancelledError, Exception):
+                            pass
+                        try:
+                            await audio_task
                         except (asyncio.CancelledError, Exception):
                             pass
                 if not _stopped():

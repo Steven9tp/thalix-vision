@@ -414,6 +414,7 @@ tv_config: dict[str, Any] = _load_json(
         "focus_until": None,
         "focus_pinned": False,
         "only_online": False,
+        "audio_pc_id": None,
         "tv_overrides": {},
         "auto_return_seconds": TV_AUTO_RETURN_SECONDS,
         "tv_code": "",
@@ -424,6 +425,7 @@ if not isinstance(tv_config, dict):
 tv_config.setdefault("fit_mode", "contain")
 tv_config.setdefault("focus_pinned", False)
 tv_config.setdefault("only_online", False)
+tv_config["audio_pc_id"] = None
 if not isinstance(tv_config.get("tv_overrides"), dict):
     tv_config["tv_overrides"] = {}
 tv_config["auto_return_seconds"] = TV_AUTO_RETURN_SECONDS
@@ -1300,9 +1302,18 @@ class ViewerConnection:
         self.websocket = websocket
         self.tv_id = tv_id
         self.control_queue: asyncio.Queue[str] = asyncio.Queue(maxsize=64)
+        self.audio_queue: list[str] = []
         self.pending_frames: dict[str, str] = {}
         self.wake_event = asyncio.Event()
         self.closed = False
+
+    def enqueue_audio(self, raw: str) -> None:
+        if self.closed:
+            return
+        if len(self.audio_queue) >= 4:
+            self.audio_queue.pop(0)
+        self.audio_queue.append(raw)
+        self.wake_event.set()
 
     def enqueue_control(self, raw: str) -> None:
         if self.closed:
@@ -1336,6 +1347,10 @@ class ViewerConnection:
                     except asyncio.QueueEmpty:
                         break
                     await asyncio.wait_for(self.websocket.send_text(msg), timeout=15.0)
+
+                while not self.closed and self.audio_queue:
+                    raw_aud = self.audio_queue.pop(0)
+                    await asyncio.wait_for(self.websocket.send_text(raw_aud), timeout=15.0)
 
                 while not self.closed and self.pending_frames:
                     pc_id = next(iter(self.pending_frames))
@@ -1540,6 +1555,23 @@ async def _auto_return_tv_to_grid(expected_until: float, target_tv_id: str = "al
         return
 
 
+async def _sync_agent_audio_state() -> None:
+    active_audio_pc = tv_config.get("audio_pc_id")
+    for st in list(pcs.values()):
+        if st.websocket:
+            try:
+                await st.websocket.send_text(
+                    json.dumps(
+                        {
+                            "type": "audio_control",
+                            "enabled": bool(active_audio_pc and st.pc_id == active_audio_pc and st.status == "accepted"),
+                        }
+                    )
+                )
+            except Exception:
+                pass
+
+
 async def _apply_tv_config(
     mode: str | None = None,
     focused_pc_id: str | None = None,
@@ -1548,6 +1580,8 @@ async def _apply_tv_config(
     pinned: bool = False,
     target_tv_id: str = "all",
     only_online: bool | None = None,
+    audio_pc_id: str | None = None,
+    update_audio: bool = False,
 ) -> None:
     tgt = (target_tv_id or "all").strip() or "all"
     if hidden_pcs is not None:
@@ -1556,6 +1590,9 @@ async def _apply_tv_config(
         tv_config["fit_mode"] = fit_mode
     if only_online is not None:
         tv_config["only_online"] = bool(only_online)
+    if update_audio:
+        tv_config["audio_pc_id"] = (audio_pc_id or "").strip().lower() or None
+        await _sync_agent_audio_state()
 
     if mode is not None:
         clean_mode = mode if mode in {"grid", "focus"} and focused_pc_id else "grid"
@@ -1724,6 +1761,7 @@ class TVConfigRequest(BaseModel):
     pinned: bool = False
     target_tv_id: str = "all"
     only_online: bool | None = None
+    audio_pc_id: str | None = None
 
 
 class MobileRegisterRequest(BaseModel):
@@ -2424,6 +2462,8 @@ async def api_update_tv_config(payload: TVConfigRequest, request: Request) -> JS
         pinned=payload.pinned,
         target_tv_id=payload.target_tv_id,
         only_online=payload.only_online,
+        audio_pc_id=payload.audio_pc_id,
+        update_audio=("audio_pc_id" in payload.model_fields_set),
     )
     return JSONResponse({"ok": True, "tv_config": tv_config, "tvs": _build_tvs_summary()})
 
@@ -2465,6 +2505,7 @@ async def api_system_reset(request: Request) -> JSONResponse:
     tv_config["focus_until"] = None
     tv_config["focus_pinned"] = False
     tv_config["only_online"] = False
+    tv_config["audio_pc_id"] = None
     tv_config["tv_overrides"] = {}
     tv_config["tv_code"] = first_key["code"]
     _save_json(TV_CONFIG_FILE, tv_config)
@@ -2910,6 +2951,8 @@ async def api_delete_pc(pc_id: str, request: Request) -> JSONResponse:
             pass
     if tv_config.get("focused_pc_id") == pc_id:
         await _apply_tv_config("grid", None)
+    if tv_config.get("audio_pc_id") == pc_id:
+        tv_config["audio_pc_id"] = None
     if isinstance(tv_config.get("tv_overrides"), dict):
         for tid_ov in list(tv_config["tv_overrides"].keys()):
             ov = tv_config["tv_overrides"].get(tid_ov)
@@ -3242,6 +3285,11 @@ async def ws_agent(websocket: WebSocket) -> None:
                 _persist_pcs_meta()
 
                 await _notify_agent_status(pc_id)
+                if status == "accepted" and tv_config.get("audio_pc_id") == pc_id:
+                    try:
+                        await websocket.send_text(json.dumps({"type": "audio_control", "enabled": True}))
+                    except Exception:
+                        pass
 
                 payload = {"type": "pc_status", "pc": state.to_public_dict(include_frame=True)}
                 if status == "accepted":
@@ -3261,6 +3309,11 @@ async def ws_agent(websocket: WebSocket) -> None:
                         await broadcast_to_tvs(payload)
                     await broadcast_to_masters(payload)
                     await _notify_agent_status(pc_id)
+                if status == "accepted" and tv_config.get("audio_pc_id") == pc_id:
+                    try:
+                        await websocket.send_text(json.dumps({"type": "audio_control", "enabled": True}))
+                    except Exception:
+                        pass
 
             elif msg_type == "frame" and pc_id and pc_id in pcs:
                 frame_b64 = data.get("data", "")
@@ -3284,6 +3337,23 @@ async def ws_agent(websocket: WebSocket) -> None:
                 if state.status == "accepted":
                     await broadcast_to_tvs(payload)
                 await broadcast_to_masters(payload)
+
+            elif msg_type == "audio" and pc_id and pc_id in pcs:
+                aud_b64 = data.get("data", "")
+                state = pcs[pc_id]
+                if aud_b64 and state.status == "accepted" and tv_config.get("audio_pc_id") == pc_id:
+                    raw_aud = json.dumps(
+                        {
+                            "type": "audio",
+                            "pc_id": pc_id,
+                            "sample_rate": int(data.get("sample_rate") or 16000),
+                            "channels": int(data.get("channels") or 1),
+                            "data": aud_b64,
+                        }
+                    )
+                    for viewer in list(tv_clients):
+                        if not viewer.closed:
+                            viewer.enqueue_audio(raw_aud)
 
             elif msg_type == "heartbeat" and pc_id and pc_id in pcs:
                 pcs[pc_id].last_seen = time.time()

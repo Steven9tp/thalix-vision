@@ -72,7 +72,7 @@ const ZOOM_SVG = `
 `;
 
 let currentUser = null;
-let tvConfig = { mode: "grid", focused_pc_id: null, hidden_pcs: [], tv_code: "", only_online: false, tv_overrides: {} };
+let tvConfig = { mode: "grid", focused_pc_id: null, hidden_pcs: [], tv_code: "", only_online: false, audio_pc_id: null, tv_overrides: {} };
 let pairedTvs = [];
 let selectedTvTarget = "all";
 const pcMap = new Map();
@@ -1413,6 +1413,7 @@ function refreshAllCardButtons() {
     const isPinned = isThis && Boolean(eff.pinned);
     const isTimedFocus = isThis && !eff.pinned;
     const isHidden = hiddenSet.has(pcId);
+    const isAudioOn = tvConfig.audio_pc_id === pcId;
 
     if (entry.btnPin) {
       entry.btnPin.textContent = isPinned ? "Fijada" : "Fijar TV";
@@ -1421,6 +1422,10 @@ function refreshAllCardButtons() {
     if (entry.btnFocus) {
       entry.btnFocus.textContent = isTimedFocus ? "En TV 15s" : "15s";
       entry.btnFocus.className = `btn-mini ${isTimedFocus ? "btn-cyan" : "btn-slate"}`;
+    }
+    if (entry.btnAudio) {
+      entry.btnAudio.textContent = isAudioOn ? "Audio ON" : "Audio";
+      entry.btnAudio.className = `btn-mini ${isAudioOn ? "btn-cyan" : "btn-slate"}`;
     }
     if (entry.btnHide) {
       entry.btnHide.textContent = isHidden ? "Mostrar TV" : "Ocultar";
@@ -1439,6 +1444,7 @@ const zoomPcMeta = document.getElementById("zoom-pc-meta");
 const zoomDot = document.getElementById("zoom-dot");
 const zoomTvPinBtn = document.getElementById("zoom-tv-pin");
 const zoomTvFocusBtn = document.getElementById("zoom-tv-focus");
+const zoomTvAudioBtn = document.getElementById("zoom-tv-audio");
 
 function syncHdZoomContent() {
   if (!zoomedPcId) return;
@@ -1461,6 +1467,11 @@ function syncHdZoomContent() {
   }
   zoomTvFocusBtn.textContent = isFocused ? "Quitar 15s" : "Solo 15s";
   zoomTvFocusBtn.className = `btn-mini ${isFocused ? "btn-cyan" : "btn-slate"}`;
+  if (zoomTvAudioBtn) {
+    const isAud = tvConfig.audio_pc_id === zoomedPcId;
+    zoomTvAudioBtn.textContent = isAud ? "Audio ON" : "Audio";
+    zoomTvAudioBtn.className = `btn-mini ${isAud ? "btn-cyan" : "btn-slate"}`;
+  }
 
   if (pc.online && pc.frame) {
     zoomImg.src = frameDataUrl(pc.frame, pc.frame_format);
@@ -1515,6 +1526,14 @@ zoomTvFocusBtn.addEventListener("click", () => {
   });
   syncHdZoomContent();
 });
+if (zoomTvAudioBtn) {
+  zoomTvAudioBtn.addEventListener("click", () => {
+    if (!zoomedPcId) return;
+    const isAud = tvConfig.audio_pc_id === zoomedPcId;
+    updateTvConfig({ audio_pc_id: isAud ? null : zoomedPcId });
+    syncHdZoomContent();
+  });
+}
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && zoomedPcId) closeHdZoom();
 });
@@ -1623,6 +1642,14 @@ function handlePcUpdate(pc) {
       });
     });
 
+    const btnAudio = document.createElement("button");
+    btnAudio.type = "button";
+    btnAudio.title = "Activar o desactivar el audio de esta PC en la TV";
+    btnAudio.addEventListener("click", () => {
+      const isAud = tvConfig.audio_pc_id === pc.pc_id;
+      updateTvConfig({ audio_pc_id: isAud ? null : pc.pc_id });
+    });
+
     const btnHide = document.createElement("button");
     btnHide.type = "button";
     btnHide.addEventListener("click", () => {
@@ -1650,13 +1677,14 @@ function handlePcUpdate(pc) {
     actions.appendChild(btnZoom);
     actions.appendChild(btnPin);
     actions.appendChild(btnFocus);
+    actions.appendChild(btnAudio);
     actions.appendChild(btnHide);
     actions.appendChild(btnRename);
     actions.appendChild(btnRemove);
     card.appendChild(actions);
 
     gridEl.appendChild(card);
-    entry = { card, img, placeholder, dot, nameEl, metaEl, badge, pnlStrip, btnPin, btnFocus, btnHide, data: pc };
+    entry = { card, img, placeholder, dot, nameEl, metaEl, badge, pnlStrip, btnPin, btnFocus, btnAudio, btnHide, data: pc };
     pcMap.set(pc.pc_id, entry);
   } else {
     entry.data = { ...entry.data, ...pc };

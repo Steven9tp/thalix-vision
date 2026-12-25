@@ -66,7 +66,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingDeviceToken: String = ""
 
     private val notifPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
+        ActivityResultContracts.RequestMultiplePermissions()
     ) {
         launchMediaProjectionPrompt()
     }
@@ -133,10 +133,19 @@ class MainActivity : AppCompatActivity() {
                         pendingPcId = pcId.trim()
                         pendingPcName = name.trim().ifBlank { "Celular" }
                         pendingDeviceToken = deviceToken.trim()
+                        val perms = mutableListOf<String>()
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                             ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
                         ) {
-                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            perms.add(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                            ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            perms.add(Manifest.permission.RECORD_AUDIO)
+                        }
+                        if (perms.isNotEmpty()) {
+                            notifPermissionLauncher.launch(perms.toTypedArray())
                         } else {
                             launchMediaProjectionPrompt()
                         }

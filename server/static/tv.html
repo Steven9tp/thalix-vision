@@ -432,6 +432,7 @@
       <span id="tv-clock" class="tv-clock">--:--:--</span>
     </div>
     <div class="tv-top-right">
+      <span id="tv-audio-pill" class="tv-pill-sm" hidden style="background:#ffffff;color:#111111;border-color:#ffffff;">🔊 Audio</span>
       <button id="tv-update-pill" type="button" class="tv-pill-sm" hidden style="background:#ffffff;color:#111111;border-color:#ffffff;">Actualización</button>
       <span id="tv-page-badge" class="tv-pill-sm" hidden>1 / 1</span>
       <button id="tv-hint-pill" type="button" class="tv-pill-sm">Ajustes</button>
@@ -503,6 +504,11 @@
       <span id="tv-val-timeout" class="tv-drawer-val">15 s</span>
     </button>
 
+    <button id="tv-opt-audio" type="button" class="tv-drawer-item tv-drawer-focusable" data-action="audio">
+      <span>Audio TV</span>
+      <span id="tv-val-audio" class="tv-drawer-val">Activo</span>
+    </button>
+
     <button id="tv-opt-update" type="button" class="tv-drawer-item tv-drawer-focusable" data-action="update" hidden style="background:#ffffff;color:#111111;border-color:#ffffff;">
       <span>Actualizar app TV</span>
       <span id="tv-val-update" class="tv-drawer-val" style="background:#111111;color:#ffffff;">Nueva</span>
@@ -514,6 +520,6 @@
     </button>
   </aside>
 
-  <script src="/static/tv.js?v=18"></script>
+  <script src="/static/tv.js?v=19"></script>
 </body>
 </html>

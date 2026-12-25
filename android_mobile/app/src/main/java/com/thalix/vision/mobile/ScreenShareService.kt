@@ -1,5 +1,7 @@
 package com.thalix.vision.mobile
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
@@ -8,15 +10,21 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioRecord
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import androidx.core.content.ContextCompat
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -52,8 +60,8 @@ class ScreenShareService : Service() {
 
         private const val CHANNEL_ID = "thalix_screen_share"
         private const val NOTIF_ID = 4091
-        private const val TARGET_FRAME_MS = 66L // ~15 FPS fluidos
-        private const val MAX_WS_QUEUE_BYTES = 160_000L
+        private const val TARGET_FRAME_MS = 45L // ~22 FPS fluidos
+        private const val MAX_WS_QUEUE_BYTES = 220_000L
 
         @Volatile
         var isRunning: Boolean = false
@@ -77,6 +85,9 @@ class ScreenShareService : Service() {
 
     private var wsClient: OkHttpClient? = null
     private var webSocket: WebSocket? = null
+    private var audioRecord: AudioRecord? = null
+    private var audioThread: Thread? = null
+    @Volatile private var audioStreaming: Boolean = false
     private var lastFrameAt: Long = 0L
     private var captureWidth: Int = 540
     private var captureHeight: Int = 960
@@ -346,7 +357,8 @@ class ScreenShareService : Service() {
             override fun onMessage(webSocket: WebSocket, text: String) {
                 try {
                     val obj = JSONObject(text)
-                    if (obj.optString("type") == "agent_status") {
+                    val mtype = obj.optString("type")
+                    if (mtype == "agent_status") {
                         val st = obj.optString("status", "pending")
                         val newTok = obj.optString("device_token", "")
                         if (newTok.isNotBlank()) {
@@ -358,6 +370,12 @@ class ScreenShareService : Service() {
                         if (st == "rejected") {
                             stopSharing()
                             stopSelf()
+                        }
+                    } else if (mtype == "audio_control") {
+                        if (obj.optBoolean("enabled", false)) {
+                            startAudioCapture()
+                        } else {
+                            stopAudioCapture()
                         }
                     }
                 } catch (_: Exception) {
@@ -382,6 +400,79 @@ class ScreenShareService : Service() {
         })
     }
 
+    @SuppressLint("MissingPermission")
+    private fun startAudioCapture() {
+        if (audioStreaming || !isRunning) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val mp = mediaProjection ?: return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            return
+        }
+        try {
+            val config = AudioPlaybackCaptureConfiguration.Builder(mp)
+                .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                .build()
+            val sampleRate = 16000
+            val format = AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(sampleRate)
+                .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                .build()
+            val minBuf = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            val rec = AudioRecord.Builder()
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(max(minBuf, 4096))
+                .setAudioPlaybackCaptureConfig(config)
+                .build()
+            if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                rec.release()
+                return
+            }
+            audioRecord = rec
+            audioStreaming = true
+            rec.startRecording()
+            audioThread = Thread {
+                val chunkBytes = 640 * 2 // 40ms @ 16kHz mono PCM16
+                val buf = ByteArray(chunkBytes)
+                try {
+                    while (audioStreaming && isRunning) {
+                        val read = rec.read(buf, 0, buf.size)
+                        if (read > 0) {
+                            val ws = webSocket
+                            if (ws != null && ws.queueSize() < MAX_WS_QUEUE_BYTES) {
+                                val slice = if (read == buf.size) buf else buf.copyOf(read)
+                                val b64 = Base64.encodeToString(slice, Base64.NO_WRAP)
+                                val msg = JSONObject().apply {
+                                    put("type", "audio")
+                                    put("sample_rate", sampleRate)
+                                    put("channels", 1)
+                                    put("data", b64)
+                                }.toString()
+                                ws.send(msg)
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+        } catch (_: Exception) {
+            stopAudioCapture()
+        }
+    }
+
+    private fun stopAudioCapture() {
+        audioStreaming = false
+        try { audioRecord?.stop() } catch (_: Exception) {}
+        try { audioRecord?.release() } catch (_: Exception) {}
+        audioRecord = null
+        audioThread = null
+    }
+
     private fun notifyState(status: String, running: Boolean) {
         currentStatus = status
         onStatusChanged?.invoke(status, running)
@@ -389,6 +480,7 @@ class ScreenShareService : Service() {
 
     private fun stopSharing() {
         isRunning = false
+        stopAudioCapture()
         try {
             displayListener?.let { displayManager?.unregisterDisplayListener(it) }
         } catch (_: Exception) {}

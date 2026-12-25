@@ -7,7 +7,7 @@
   let pcs = new Map();
   let pairedTvs = [];
   let selectedDetailTvTarget = "all";
-  let tvConfig = { mode: "grid", focused_pc_id: null, focus_pinned: false, only_online: false, tv_overrides: {} };
+  let tvConfig = { mode: "grid", focused_pc_id: null, focus_pinned: false, only_online: false, audio_pc_id: null, tv_overrides: {} };
   let ws = null;
   let wsPingTimer = null;
   let wsReconnectTimer = null;
@@ -698,6 +698,13 @@
       focBtn.dataset.focused = is15s ? "1" : "0";
       focBtn.className = is15s ? "mob-btn" : "mob-btn-outline";
     }
+    const audBtn = document.getElementById("mob-detail-audio");
+    if (audBtn) {
+      const isAud = tvConfig.audio_pc_id === detailPcId;
+      audBtn.textContent = isAud ? "Audio TV: Activado" : "Audio TV: Desactivado";
+      audBtn.dataset.audio = isAud ? "1" : "0";
+      audBtn.className = isAud ? "mob-btn" : "mob-btn-outline";
+    }
   }
 
   document.getElementById("mob-detail-tv-target")?.addEventListener("change", (e) => {
@@ -766,6 +773,22 @@
       detailPcId = null;
     } catch (err) {
       showMobToast(err.message || "Error al proyectar en TV", true);
+    }
+  });
+
+  document.getElementById("mob-detail-audio")?.addEventListener("click", async (e) => {
+    if (!detailPcId) return;
+    const isOn = e.currentTarget.dataset.audio === "1";
+    try {
+      const res = await api("/api/tv/config", {
+        method: "POST",
+        body: JSON.stringify({ audio_pc_id: isOn ? null : detailPcId }),
+      });
+      if (res.tv_config) tvConfig = res.tv_config;
+      syncDetailButtons();
+      showMobToast(isOn ? "Audio desactivado" : "Audio activado en TV");
+    } catch (err) {
+      showMobToast(err.message || "Error al cambiar audio", true);
     }
   });
 

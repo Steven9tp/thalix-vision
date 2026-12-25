@@ -32,6 +32,8 @@ a = Analysis(
         'auth',
         'agent',
         'agent.agent',
+        'version',
+        'pyaudiowpatch',
         'fastapi',
         'fastapi.middleware.cors',
         'starlette',

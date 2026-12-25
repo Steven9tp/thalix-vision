@@ -38,6 +38,7 @@
     focus_until: null,
     focus_pinned: false,
     only_online: false,
+    audio_pc_id: null,
     tv_overrides: {},
     auto_return_seconds: 15,
   };
@@ -494,6 +495,66 @@
     }
   }
 
+  let tvLocalMuted = false;
+  let audioCtx = null;
+  let nextAudioAt = 0;
+
+  function ensureAudioCtx() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) audioCtx = new AC();
+    }
+    if (audioCtx && audioCtx.state === "suspended") {
+      audioCtx.resume().catch(() => {});
+    }
+    return audioCtx;
+  }
+
+  function playPcm16Audio(b64, sampleRate = 16000) {
+    if (tvLocalMuted || !b64) return;
+    const ctx = ensureAudioCtx();
+    if (!ctx) return;
+    try {
+      const bin = atob(b64);
+      const len = bin.length >> 1;
+      if (len <= 0) return;
+      const f32 = new Float32Array(len);
+      for (let i = 0; i < len; i++) {
+        let s = bin.charCodeAt(i * 2) | (bin.charCodeAt(i * 2 + 1) << 8);
+        if (s >= 0x8000) s -= 0x10000;
+        f32[i] = s / 32768;
+      }
+      const buf = ctx.createBuffer(1, len, sampleRate || 16000);
+      buf.getChannelData(0).set(f32);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(ctx.destination);
+      const now = ctx.currentTime;
+      if (nextAudioAt < now || nextAudioAt - now > 0.18) {
+        nextAudioAt = now + 0.03;
+      }
+      src.start(nextAudioAt);
+      nextAudioAt += buf.duration;
+    } catch (_) {}
+  }
+
+  function syncAudioPillUI() {
+    const pill = document.getElementById("tv-audio-pill");
+    const val = document.getElementById("tv-val-audio");
+    if (val) val.textContent = tvLocalMuted ? "Silenciado" : "Activo";
+    if (!pill) return;
+    const aid = tvConfig.audio_pc_id;
+    if (aid && !tvLocalMuted) {
+      const pc = pcMap.get(aid);
+      pill.textContent = `🔊 ${pc ? pc.name : aid}`;
+      pill.hidden = false;
+    } else {
+      pill.hidden = true;
+    }
+  }
+
+  document.addEventListener("click", () => ensureAudioCtx(), { passive: true });
+
   function syncDrawerUI() {
     const pv = Number(tvSession.screens_per_view || 0);
     document.getElementById("tv-val-perview").textContent = pv === 0 ? "Auto" : `${pv}`;
@@ -501,6 +562,7 @@
     document.getElementById("tv-val-pnl").textContent = tvSession.show_pnl === false ? "Oculta" : "Visible";
     document.getElementById("tv-val-timeout").textContent = formatDurationLabel(tvSession.focus_timeout_sec || 15);
     document.getElementById("tv-val-net").textContent = window.location.host || `:${tvSession.port}`;
+    syncAudioPillUI();
     if (drawerPairStatus) {
       if (tvSession.paired === false) {
         drawerPairStatus.textContent = "Sin clave de conexión";
@@ -593,6 +655,10 @@
         drawerMsg.style.color = "#d4d4d8";
         drawerMsg.textContent = `Conectado a ${window.location.host}`;
       }
+    } else if (action === "audio") {
+      tvLocalMuted = !tvLocalMuted;
+      if (!tvLocalMuted) ensureAudioCtx();
+      syncAudioPillUI();
     } else if (action === "update") {
       if (tvPendingUpdateUrl) {
         drawerMsg.style.color = "#d4d4d8";
@@ -905,8 +971,13 @@
         updateFocusCountdown();
       } else if (msg.type === "tv_config" && msg.tv_config) {
         tvConfig = Object.assign(tvConfig, msg.tv_config);
+        syncAudioPillUI();
         renderGrid(true);
         updateFocusCountdown();
+      } else if (msg.type === "audio" && msg.pc_id && msg.data) {
+        if (tvConfig.audio_pc_id === msg.pc_id && !tvLocalMuted) {
+          playPcm16Audio(msg.data, msg.sample_rate || 16000);
+        }
       } else if (msg.type === "tv_session_sync") {
         loadTvSession();
       } else if (msg.type === "app_update") {
