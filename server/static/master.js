@@ -72,7 +72,7 @@ const ZOOM_SVG = `
 `;
 
 let currentUser = null;
-let tvConfig = { mode: "grid", focused_pc_id: null, hidden_pcs: [], tv_code: "", tv_overrides: {} };
+let tvConfig = { mode: "grid", focused_pc_id: null, hidden_pcs: [], tv_code: "", only_online: false, tv_overrides: {} };
 let pairedTvs = [];
 let selectedTvTarget = "all";
 const pcMap = new Map();
@@ -234,6 +234,10 @@ function switchAdminSettingsTab(tabKey) {
   if (currentAdminSettingsTab === "pnl") {
     loadPnlApiConfig();
   } else if (currentAdminSettingsTab === "server" || currentAdminSettingsTab === "screen") {
+    if (masterSearchInput) {
+      masterSearchInput.value = "";
+      masterSearchQuery = "";
+    }
     loadNetworkInfo();
     loadLocalServerState(true);
     if (currentAdminSettingsTab === "screen") loadAdminOwnApis();
@@ -257,6 +261,10 @@ function switchMasterView(sectionName, subTab = null) {
     navTvPanel.classList.add("active");
     pageHeading.textContent = "TV y Celular";
     viewTv.style.display = "block";
+    if (masterSearchInput) {
+      masterSearchInput.value = "";
+      masterSearchQuery = "";
+    }
     loadNetworkInfo();
   } else if (sectionName === "config") {
     navConfig.classList.add("active");
@@ -505,6 +513,10 @@ if (btnCreateTvKey) {
     document.getElementById("tv-key-custom").value = "";
     cfgTvMsg.style.color = "#166534";
     cfgTvMsg.textContent = `✓ Clave lista: ${d.key.code}`;
+    if (masterSearchInput) {
+      masterSearchInput.value = "";
+      masterSearchQuery = "";
+    }
     loadNetworkInfo();
   });
 }
@@ -940,7 +952,11 @@ if (btnSystemReset) {
         renderEqManagementList();
         renderQuickPcList();
         updateCount();
-        loadNetworkInfo();
+        if (masterSearchInput) {
+      masterSearchInput.value = "";
+      masterSearchQuery = "";
+    }
+    loadNetworkInfo();
         setSrvMsg("srv-sys-msg", "Sistema restablecido desde cero.", true);
       } else {
         setSrvMsg("srv-sys-msg", "No se pudo restablecer.", false);
@@ -996,6 +1012,10 @@ async function initSession() {
     profDisplayName.textContent = dName;
     profUsername.textContent = `@${currentUser.username}`;
 
+    if (masterSearchInput) {
+      masterSearchInput.value = "";
+      masterSearchQuery = "";
+    }
     loadNetworkInfo();
     loadLocalServerState();
     connectWebSocket();
@@ -1022,10 +1042,15 @@ btnLogout.addEventListener("click", async () => {
 });
 
 // ====== TV CONFIG Y FILTRO LOCAL ======
+const btnToolbarAll = document.getElementById("btn-toolbar-all");
+const btnToolbarOnline = document.getElementById("btn-toolbar-online");
+
 function refreshTvFilterButtonsUI() {
-  const hiddenCount = (tvConfig.hidden_pcs || []).length;
-  btnTvAll.className = `btn-action ${hiddenCount === 0 && tvConfig.mode !== "focus" ? "btn-cyan" : "btn-slate"}`;
-  btnTvOnline.className = `btn-action ${hiddenCount > 0 && tvConfig.mode !== "focus" ? "btn-cyan" : "btn-slate"}`;
+  const onlyOn = Boolean(tvConfig.only_online);
+  btnTvAll.className = `btn-action ${!onlyOn ? "btn-cyan" : "btn-slate"}`;
+  btnTvOnline.className = `btn-action ${onlyOn ? "btn-cyan" : "btn-slate"}`;
+  if (btnToolbarAll) btnToolbarAll.classList.toggle("active", !onlyOn);
+  if (btnToolbarOnline) btnToolbarOnline.classList.toggle("active", onlyOn);
   const btnFit = document.getElementById("btn-tv-fit");
   if (btnFit) {
     btnFit.textContent = tvConfig.fit_mode === "cover" ? "Encuadre: Llenar" : "Encuadre: Ajustar";
@@ -1040,25 +1065,23 @@ if (btnTvFit) {
   });
 }
 
-btnTvAll.addEventListener("click", async () => {
-  const ok = await updateTvConfig({ mode: "grid", focused_pc_id: null, hidden_pcs: [], target_tv_id: "all" });
-  if (ok) {
+async function setOnlineFilterMode(onlyOnline) {
+  const payload = onlyOnline
+    ? { only_online: true }
+    : { only_online: false, hidden_pcs: [] };
+  const ok = await updateTvConfig(payload);
+  if (ok && cfgTvMsg) {
     cfgTvMsg.style.color = "#166534";
-    cfgTvMsg.textContent = "✓ TV configurada: mostrando todas las PCs aceptadas.";
+    cfgTvMsg.textContent = onlyOnline
+      ? "✓ Mostrando solo PCs activas en PC y TV."
+      : "✓ Mostrando todas las PCs (conectadas y desconectadas) en PC y TV.";
   }
-});
+}
 
-btnTvOnline.addEventListener("click", async () => {
-  const hidden = [];
-  for (const [pcId, entry] of pcMap.entries()) {
-    if (!entry.data.online) hidden.push(pcId);
-  }
-  const ok = await updateTvConfig({ mode: "grid", focused_pc_id: null, hidden_pcs: hidden, target_tv_id: "all" });
-  if (ok) {
-    cfgTvMsg.style.color = "#166534";
-    cfgTvMsg.textContent = "✓ TV configurada: mostrando solo PCs conectadas en vivo.";
-  }
-});
+btnTvAll.addEventListener("click", () => setOnlineFilterMode(false));
+btnTvOnline.addEventListener("click", () => setOnlineFilterMode(true));
+if (btnToolbarAll) btnToolbarAll.addEventListener("click", () => setOnlineFilterMode(false));
+if (btnToolbarOnline) btnToolbarOnline.addEventListener("click", () => setOnlineFilterMode(true));
 
 async function updateTvConfig(newCfg) {
   const res = await fetch("/api/tv/config", {
@@ -1113,11 +1136,13 @@ if (masterSearchInput) {
 
 function applyLocalVisibilityFilter() {
   let visibleCount = 0;
+  const onlyOn = Boolean(tvConfig.only_online);
   for (const [pcId, entry] of pcMap.entries()) {
     const matchesPick = selectedLocalPcs === null || selectedLocalPcs.has(pcId);
+    const matchesOnline = !onlyOn || Boolean(entry.data.online);
     const haystack = `${entry.data.name || ""} ${entry.data.worker_user || ""} ${entry.data.ip || ""}`.toLowerCase();
     const matchesSearch = !masterSearchQuery || haystack.includes(masterSearchQuery);
-    const visible = matchesPick && matchesSearch;
+    const visible = matchesPick && matchesOnline && matchesSearch;
     entry.card.style.display = visible ? "flex" : "none";
     if (visible) visibleCount += 1;
   }

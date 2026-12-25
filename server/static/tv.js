@@ -37,6 +37,7 @@
     fit_mode: "contain",
     focus_until: null,
     focus_pinned: false,
+    only_online: false,
     tv_overrides: {},
     auto_return_seconds: 15,
   };
@@ -178,6 +179,7 @@
     const keyPcFilter = Array.isArray(tvSession.pc_ids) && tvSession.pc_ids.length > 0 ? new Set(tvSession.pc_ids) : null;
     return Array.from(pcMap.values()).filter((p) => {
       if (p.status !== "accepted") return false;
+      if (tvConfig.only_online && !p.online) return false;
       if (hiddenSet.has(p.pc_id)) return false;
       if (keyPcFilter && !keyPcFilter.has(p.pc_id)) return false;
       return true;
@@ -883,8 +885,9 @@
           merged.frame = prev.frame;
           merged.frame_format = prev.frame_format;
         }
+        const prevOnline = prev ? Boolean(prev.online) : null;
         pcMap.set(msg.pc.pc_id, merged);
-        renderGrid(false);
+        renderGrid(Boolean(tvConfig.only_online) && prevOnline !== Boolean(merged.online));
       } else if (msg.type === "pc_removed" && msg.pc_id) {
         pcMap.delete(msg.pc_id);
         if (msg.tv_config) tvConfig = Object.assign(tvConfig, msg.tv_config);

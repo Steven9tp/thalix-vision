@@ -221,7 +221,7 @@
           <div class="brand-title" id="page-heading">Pantallas</div>
         </div>
         <div class="topbar-search-wrap">
-          <input id="master-search" type="search" class="topbar-search" placeholder="Buscar equipo o usuario..." />
+          <input id="master-search" name="thalix_search_filter" type="search" class="topbar-search" autocomplete="off" readonly onfocus="this.removeAttribute('readonly')" placeholder="Buscar equipo o usuario..." />
         </div>
         <div class="topbar-stats">
           <span id="tv-conn-pill" class="pill pill-offline">
@@ -265,6 +265,10 @@
             <button id="btn-toolbar-reset-pick" type="button" class="btn-mini btn-amber" style="display: none;">
               Ver todas
             </button>
+            <div class="seg-group" id="online-filter-selector">
+              <button id="btn-toolbar-all" type="button" class="seg-btn active">Todas</button>
+              <button id="btn-toolbar-online" type="button" class="seg-btn">Solo activas</button>
+            </div>
           </div>
           <div class="toolbar-group">
             <span style="font-size: 0.78rem; font-weight: 700; color: #52525b;">Destino TV:</span>
@@ -771,6 +775,6 @@
     </div>
   </div>
 
-  <script src="/static/master.js?v=20"></script>
+  <script src="/static/master.js?v=21"></script>
 </body>
 </html>

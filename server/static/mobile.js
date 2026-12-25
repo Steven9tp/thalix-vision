@@ -7,7 +7,7 @@
   let pcs = new Map();
   let pairedTvs = [];
   let selectedDetailTvTarget = "all";
-  let tvConfig = { mode: "grid", focused_pc_id: null, focus_pinned: false, tv_overrides: {} };
+  let tvConfig = { mode: "grid", focused_pc_id: null, focus_pinned: false, only_online: false, tv_overrides: {} };
   let ws = null;
   let wsPingTimer = null;
   let wsReconnectTimer = null;
@@ -827,24 +827,30 @@
 
   function renderScreens() {
     const el = document.getElementById("mob-screens-list");
-    const onlineAll = [...pcs.values()].filter((p) => p.online && p.status === "accepted");
+    const onlyOn = Boolean(tvConfig.only_online);
+    const btnOnly = document.getElementById("mob-btn-only-online");
+    if (btnOnly) btnOnly.textContent = onlyOn ? "Solo activas" : "Todas";
+    const acceptedAll = [...pcs.values()].filter((p) => p.status === "accepted");
+    const onlineAll = acceptedAll.filter((p) => p.online);
     const admPill = document.getElementById("mob-adm-pill");
     if (admPill) admPill.textContent = `${onlineAll.length} activa(s)`;
-    const online = onlineAll.filter((p) => !admSearchQuery || `${p.name || ""} ${p.worker_user || ""} ${p.ip || ""}`.toLowerCase().includes(admSearchQuery));
-    if (online.length === 0) {
-      el.innerHTML = `<div class="mob-card" style="grid-column:1/-1;text-align:center;color:var(--muted);">Ninguna pantalla transmitiendo</div>`;
+    const baseList = onlyOn ? onlineAll : acceptedAll;
+    const list = baseList.filter((p) => !admSearchQuery || `${p.name || ""} ${p.worker_user || ""} ${p.ip || ""}`.toLowerCase().includes(admSearchQuery));
+    if (list.length === 0) {
+      el.innerHTML = `<div class="mob-card" style="grid-column:1/-1;text-align:center;color:var(--muted);">${onlyOn ? "Ninguna pantalla activa" : "Sin equipos aceptados"}</div>`;
       return;
     }
     const overrides = tvConfig.tv_overrides || {};
-    el.innerHTML = online.map((p) => {
+    el.innerHTML = list.map((p) => {
       const globalPinned = tvConfig.mode === "focus" && tvConfig.focused_pc_id === p.pc_id && Boolean(tvConfig.focus_pinned);
       const anyTvPinned = Object.values(overrides).some((ov) => ov && ov.mode === "focus" && ov.focused_pc_id === p.pc_id && Boolean(ov.focus_pinned));
       const isFija = globalPinned || anyTvPinned;
+      const badgeTxt = isFija ? "Fija TV" : (p.online ? "En vivo" : "Sin servicio");
       return `
       <div class="mob-screen-card">
         <div class="mob-screen-thumb" data-open-detail="${escapeHtml(p.pc_id)}">
-          <img data-id="${escapeHtml(p.pc_id)}" src="${p.frame ? `data:image/${p.frame_format === "webp" ? "webp" : "jpeg"};base64,${p.frame}` : ""}" style="${p.frame ? "" : "display:none"}" />
-          <span class="mob-screen-badge">${isFija ? "Fija TV" : "En vivo"}</span>
+          <img data-id="${escapeHtml(p.pc_id)}" src="${p.online && p.frame ? `data:image/${p.frame_format === "webp" ? "webp" : "jpeg"};base64,${p.frame}` : ""}" style="${p.online && p.frame ? "" : "display:none"}" />
+          <span class="mob-screen-badge">${badgeTxt}</span>
         </div>
         <div class="mob-screen-name">${escapeHtml(p.name)}</div>
         <div class="mob-screen-foot">
@@ -856,6 +862,21 @@
 
     el.querySelectorAll("[data-open-detail]").forEach((t) => t.addEventListener("click", () => openDetailSheet(t.dataset.openDetail)));
   }
+
+  document.getElementById("mob-btn-only-online")?.addEventListener("click", async () => {
+    const nextOnly = !Boolean(tvConfig.only_online);
+    try {
+      const res = await api("/api/tv/config", {
+        method: "POST",
+        body: JSON.stringify(nextOnly ? { only_online: true } : { only_online: false, hidden_pcs: [] }),
+      });
+      if (res.tv_config) tvConfig = res.tv_config;
+      renderScreens();
+      showMobToast(nextOnly ? "Mostrando solo activas en TV" : "Mostrando todas en TV");
+    } catch (err) {
+      showMobToast(err.message || "Error", true);
+    }
+  });
 
   document.getElementById("mob-btn-grid").addEventListener("click", async () => {
     try {

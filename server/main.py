@@ -323,6 +323,7 @@ tv_config: dict[str, Any] = _load_json(
         "fit_mode": "contain",
         "focus_until": None,
         "focus_pinned": False,
+        "only_online": False,
         "tv_overrides": {},
         "auto_return_seconds": TV_AUTO_RETURN_SECONDS,
         "tv_code": "",
@@ -332,6 +333,7 @@ if not isinstance(tv_config, dict):
     tv_config = {"mode": "grid", "focused_pc_id": None, "hidden_pcs": [], "tv_overrides": {}}
 tv_config.setdefault("fit_mode", "contain")
 tv_config.setdefault("focus_pinned", False)
+tv_config.setdefault("only_online", False)
 if not isinstance(tv_config.get("tv_overrides"), dict):
     tv_config["tv_overrides"] = {}
 tv_config["auto_return_seconds"] = TV_AUTO_RETURN_SECONDS
@@ -1455,12 +1457,15 @@ async def _apply_tv_config(
     fit_mode: str | None = None,
     pinned: bool = False,
     target_tv_id: str = "all",
+    only_online: bool | None = None,
 ) -> None:
     tgt = (target_tv_id or "all").strip() or "all"
     if hidden_pcs is not None:
         tv_config["hidden_pcs"] = list(dict.fromkeys(hidden_pcs))
     if fit_mode in {"contain", "cover"}:
         tv_config["fit_mode"] = fit_mode
+    if only_online is not None:
+        tv_config["only_online"] = bool(only_online)
 
     if mode is not None:
         clean_mode = mode if mode in {"grid", "focus"} and focused_pc_id else "grid"
@@ -1628,6 +1633,7 @@ class TVConfigRequest(BaseModel):
     fit_mode: str | None = None
     pinned: bool = False
     target_tv_id: str = "all"
+    only_online: bool | None = None
 
 
 class MobileRegisterRequest(BaseModel):
@@ -2247,6 +2253,7 @@ async def api_update_tv_config(payload: TVConfigRequest, request: Request) -> JS
         fit_mode=payload.fit_mode,
         pinned=payload.pinned,
         target_tv_id=payload.target_tv_id,
+        only_online=payload.only_online,
     )
     return JSONResponse({"ok": True, "tv_config": tv_config, "tvs": _build_tvs_summary()})
 
@@ -2287,6 +2294,7 @@ async def api_system_reset(request: Request) -> JSONResponse:
     tv_config["hidden_pcs"] = []
     tv_config["focus_until"] = None
     tv_config["focus_pinned"] = False
+    tv_config["only_online"] = False
     tv_config["tv_overrides"] = {}
     tv_config["tv_code"] = first_key["code"]
     _save_json(TV_CONFIG_FILE, tv_config)
@@ -2948,6 +2956,7 @@ async def ws_master(websocket: WebSocket) -> None:
                             fit_mode=tv_msg.get("fit_mode"),
                             pinned=bool(tv_msg.get("pinned", False)),
                             target_tv_id=str(tv_msg.get("target_tv_id") or "all"),
+                            only_online=tv_msg.get("only_online"),
                         )
                 except Exception:
                     pass
