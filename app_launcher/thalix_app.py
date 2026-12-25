@@ -294,11 +294,21 @@ def save_local_config(cfg: dict[str, Any]) -> None:
 
 def get_lan_ips() -> list[str]:
     ips: list[str] = []
+    for probe_ip in ("8.8.8.8", "192.168.1.1", "10.0.0.1"):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect((probe_ip, 80))
+                ip = s.getsockname()[0]
+                if ip and not ip.startswith("127.") and not ip.startswith("169.254.") and ip not in ips:
+                    ips.append(ip)
+                    break
+        except OSError:
+            pass
     try:
         hostname = socket.gethostname()
         for info in socket.getaddrinfo(hostname, None, socket.AF_INET):
             ip = info[4][0]
-            if not ip.startswith("127.") and ip not in ips:
+            if not ip.startswith("127.") and not ip.startswith("169.254.") and ip not in ips:
                 ips.append(ip)
     except OSError:
         pass

@@ -171,6 +171,7 @@ async def run_agent(
     def _paused() -> bool:
         return bool(pause_event is not None and getattr(pause_event, "is_set", lambda: False)())
 
+    first_connect = True
     with mss.MSS() as sct:
         while not _stopped():
             try:
@@ -198,9 +199,11 @@ async def run_agent(
                                 "resolution": resolution,
                                 "device_token": dev_tok,
                                 "worker_user": worker_user.strip(),
+                                "re_request": first_connect,
                             }
                         )
                     )
+                    first_connect = False
 
                     last_hash: int | None = None
                     last_frame_sent_mono = 0.0

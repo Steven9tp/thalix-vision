@@ -1284,23 +1284,25 @@ def _persist_pcs_meta() -> None:
 
 def get_lan_ips() -> list[str]:
     ips: list[str] = []
+    # Priorizar la IP real de salida (Wi-Fi / Ethernet activo) antes que adaptadores virtuales
+    for probe_ip in ("8.8.8.8", "192.168.1.1", "10.0.0.1"):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect((probe_ip, 80))
+                ip = s.getsockname()[0]
+                if ip and not ip.startswith("127.") and not ip.startswith("169.254.") and ip not in ips:
+                    ips.append(ip)
+                    break
+        except OSError:
+            pass
     try:
         hostname = socket.gethostname()
         for info in socket.getaddrinfo(hostname, None, socket.AF_INET):
             ip = info[4][0]
-            if not ip.startswith("127.") and ip not in ips:
+            if not ip.startswith("127.") and not ip.startswith("169.254.") and ip not in ips:
                 ips.append(ip)
     except OSError:
         pass
-    if not ips:
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-                s.connect(("8.8.8.8", 80))
-                ip = s.getsockname()[0]
-                if ip not in ips:
-                    ips.append(ip)
-        except OSError:
-            pass
     return ips or ["127.0.0.1"]
 
 
@@ -2704,6 +2706,7 @@ async def api_reject_pc(pc_id: str, request: Request) -> JSONResponse:
     if pc_id not in pcs:
         raise HTTPException(status_code=404, detail="Equipo no encontrado.")
     pcs[pc_id].status = "rejected"
+    pcs[pc_id].device_token_hash = ""
     _persist_pcs_meta()
     await _notify_agent_status(pc_id)
     if pcs[pc_id].websocket:
@@ -2976,20 +2979,26 @@ async def ws_agent(websocket: WebSocket) -> None:
                 existing = pcs.get(pc_id)
                 status = existing.status if existing else "pending"
                 if status == "rejected":
-                    try:
-                        await websocket.send_text(
-                            json.dumps(
-                                {
-                                    "type": "agent_status",
-                                    "status": "rejected",
-                                    "name": existing.name if existing and existing.name else default_name,
-                                }
+                    if bool(data.get("re_request")):
+                        status = "pending"
+                        if existing:
+                            existing.status = "pending"
+                            existing.device_token_hash = ""
+                    else:
+                        try:
+                            await websocket.send_text(
+                                json.dumps(
+                                    {
+                                        "type": "agent_status",
+                                        "status": "rejected",
+                                        "name": existing.name if existing and existing.name else default_name,
+                                    }
+                                )
                             )
-                        )
-                    except Exception:
-                        pass
-                    await websocket.close(code=4403)
-                    return
+                        except Exception:
+                            pass
+                        await websocket.close(code=4403)
+                        return
 
                 # Si este equipo ya tiene device_token_hash asignado, validar token para evitar suplantación
                 if existing and existing.device_token_hash:
