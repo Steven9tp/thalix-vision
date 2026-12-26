@@ -107,6 +107,7 @@ class ScreenShareService : Service() {
     private var encoderSurface: Surface? = null
     private var encoderThread: Thread? = null
     @Volatile private var h264Active: Boolean = false
+    @Volatile private var lastEncodedFrameAt: Long = 0L
     private var cachedSpsPps: ByteArray? = null
     private var streamStartMs: Long = 0L
 
@@ -405,7 +406,17 @@ class ScreenShareService : Service() {
                         if (webSocket == null) {
                             connectWebSocket()
                         }
-                        if (sfuPort > 0 && currentStatus == "accepted") {
+                        if (h264Active && sfuWebSocket != null && videoEncoder != null) {
+                            val before = lastEncodedFrameAt
+                            val b = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }
+                            try { videoEncoder?.setParameters(b) } catch (_: Exception) {}
+                            captureHandler?.postDelayed({
+                                if (isRunning && h264Active && lastEncodedFrameAt == before && sfuPort > 0 && currentStatus == "accepted") {
+                                    stopH264SfuStream()
+                                    startH264SfuStream()
+                                }
+                            }, 1500L)
+                        } else if (sfuPort > 0 && currentStatus == "accepted") {
                             stopH264SfuStream()
                             startH264SfuStream()
                         }
@@ -695,6 +706,7 @@ class ScreenShareService : Service() {
                                     val ws = sfuWebSocket
                                     if (ws != null && ws.queueSize() < 400_000L) {
                                         ws.send(pkt.toByteString(0, pkt.size))
+                                        lastEncodedFrameAt = System.currentTimeMillis()
                                     }
                                 }
                             }
@@ -714,6 +726,14 @@ class ScreenShareService : Service() {
 
     private fun stopH264SfuStream() {
         h264Active = false
+        // Detach VirtualDisplay surface BEFORE stopping/releasing MediaCodec so Android never wedges the display
+        try {
+            if (isRunning && imageReader != null) {
+                virtualDisplay?.setSurface(imageReader!!.surface)
+            } else {
+                virtualDisplay?.setSurface(null)
+            }
+        } catch (_: Exception) {}
         try { sfuWebSocket?.close(1000, "stopped") } catch (_: Exception) {}
         sfuWebSocket = null
         try { videoEncoder?.stop() } catch (_: Exception) {}
@@ -722,10 +742,6 @@ class ScreenShareService : Service() {
         try { encoderSurface?.release() } catch (_: Exception) {}
         encoderSurface = null
         encoderThread = null
-        // Restore ImageReader surface if still running
-        if (isRunning && imageReader != null) {
-            try { virtualDisplay?.setSurface(imageReader!!.surface) } catch (_: Exception) {}
-        }
     }
 
     @SuppressLint("MissingPermission")
@@ -823,6 +839,9 @@ class ScreenShareService : Service() {
 
     private fun stopSharing() {
         isRunning = false
+        sfuPort = 0
+        sfuToken = ""
+        lastEncodedFrameAt = 0L
         unregisterScreenReceiver()
         releaseLocks()
         stopAudioCapture()

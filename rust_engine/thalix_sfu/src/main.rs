@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -35,18 +36,81 @@ use webrtc::track::track_local::TrackLocal;
 
 type HmacSha256 = Hmac<Sha256>;
 
-struct Publisher {
+/// Persistent media channel per pc_id so connected TVs/Admins keep receiving
+/// seamlessly across phone/PC reconnects, screen-off/on, rotation, or restarts.
+struct Channel {
     video_track: Arc<TrackLocalStaticSample>,
     audio_track: Arc<TrackLocalStaticSample>,
-    cmd_tx: mpsc::UnboundedSender<String>,
+    active: AtomicBool,
+    session_id: AtomicU64,
+    cmd_tx: Mutex<Option<mpsc::UnboundedSender<String>>>,
     last_keyframe: Mutex<Option<Bytes>>,
+}
+
+impl Channel {
+    fn new(pc_id: &str) -> Self {
+        let video_track = Arc::new(TrackLocalStaticSample::new(
+            RTCRtpCodecCapability {
+                mime_type: MIME_TYPE_H264.to_owned(),
+                ..Default::default()
+            },
+            "video".to_owned(),
+            format!("thalix-{}", pc_id),
+        ));
+        let audio_track = Arc::new(TrackLocalStaticSample::new(
+            RTCRtpCodecCapability {
+                mime_type: MIME_TYPE_OPUS.to_owned(),
+                ..Default::default()
+            },
+            "audio".to_owned(),
+            format!("thalix-{}", pc_id),
+        ));
+        Self {
+            video_track,
+            audio_track,
+            active: AtomicBool::new(false),
+            session_id: AtomicU64::new(0),
+            cmd_tx: Mutex::new(None),
+            last_keyframe: Mutex::new(None),
+        }
+    }
+
+    async fn send_cmd(&self, cmd: &str) {
+        if let Some(tx) = self.cmd_tx.lock().await.as_ref() {
+            let _ = tx.send(cmd.to_string());
+        }
+    }
 }
 
 struct AppState {
     api: API,
     secret: String,
-    publishers: RwLock<HashMap<String, Arc<Publisher>>>,
+    channels: RwLock<HashMap<String, Arc<Channel>>>,
     audio_pc_id: RwLock<Option<String>>,
+}
+
+impl AppState {
+    async fn get_or_create_channel(&self, pc_id: &str) -> Arc<Channel> {
+        {
+            let map = self.channels.read().await;
+            if let Some(ch) = map.get(pc_id) {
+                return Arc::clone(ch);
+            }
+        }
+        let mut map = self.channels.write().await;
+        Arc::clone(
+            map.entry(pc_id.to_string())
+                .or_insert_with(|| Arc::new(Channel::new(pc_id))),
+        )
+    }
+
+    async fn active_publishers(&self) -> Vec<String> {
+        let map = self.channels.read().await;
+        map.iter()
+            .filter(|(_, ch)| ch.active.load(Ordering::Acquire))
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
 }
 
 #[derive(Deserialize)]
@@ -108,7 +172,7 @@ fn contains_idr_nal(data: &[u8]) -> bool {
 }
 
 async fn health_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let pubs: Vec<String> = state.publishers.read().await.keys().cloned().collect();
+    let pubs = state.active_publishers().await;
     Json(serde_json::json!({
         "ok": true,
         "publishers": pubs,
@@ -116,7 +180,7 @@ async fn health_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse
 }
 
 async fn publishers_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let pubs: Vec<String> = state.publishers.read().await.keys().cloned().collect();
+    let pubs = state.active_publishers().await;
     Json(serde_json::json!({ "publishers": pubs }))
 }
 
@@ -136,22 +200,27 @@ async fn audio_target_handler(
         prev
     };
 
-    let pubs = state.publishers.read().await;
-    if let Some(old_id) = old_target {
+    let old_ch = if let Some(ref old_id) = old_target {
         if new_target.as_deref() != Some(old_id.as_str()) {
-            if let Some(p) = pubs.get(&old_id) {
-                let _ = p
-                    .cmd_tx
-                    .send(r#"{"type":"audio_control","enabled":false}"#.to_string());
-            }
+            state.channels.read().await.get(old_id).cloned()
+        } else {
+            None
         }
+    } else {
+        None
+    };
+
+    let new_ch = if let Some(ref new_id) = new_target {
+        state.channels.read().await.get(new_id).cloned()
+    } else {
+        None
+    };
+
+    if let Some(ch) = old_ch {
+        ch.send_cmd(r#"{"type":"audio_control","enabled":false}"#).await;
     }
-    if let Some(new_id) = new_target {
-        if let Some(p) = pubs.get(&new_id) {
-            let _ = p
-                .cmd_tx
-                .send(r#"{"type":"audio_control","enabled":true}"#.to_string());
-        }
+    if let Some(ch) = new_ch {
+        ch.send_cmd(r#"{"type":"audio_control","enabled":true}"#).await;
     }
 
     Json(serde_json::json!({ "ok": true }))
@@ -163,12 +232,14 @@ async fn subscribe_handler(
     Json(offer): Json<SdpPayload>,
 ) -> impl IntoResponse {
     let key = pc_id.trim().to_lowercase();
-    let publisher = {
-        let pubs = state.publishers.read().await;
-        pubs.get(&key).cloned()
+    let channel = {
+        let map = state.channels.read().await;
+        map.get(&key)
+            .filter(|ch| ch.active.load(Ordering::Acquire))
+            .cloned()
     };
 
-    let Some(publisher) = publisher else {
+    let Some(channel) = channel else {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "detail": "Publisher not active" })),
@@ -193,7 +264,7 @@ async fn subscribe_handler(
 
     let peer = Arc::new(peer);
     let Ok(video_sender) = peer
-        .add_track(Arc::clone(&publisher.video_track) as Arc<dyn TrackLocal + Send + Sync>)
+        .add_track(Arc::clone(&channel.video_track) as Arc<dyn TrackLocal + Send + Sync>)
         .await
     else {
         let _ = peer.close().await;
@@ -205,7 +276,7 @@ async fn subscribe_handler(
     };
 
     let Ok(audio_sender) = peer
-        .add_track(Arc::clone(&publisher.audio_track) as Arc<dyn TrackLocal + Send + Sync>)
+        .add_track(Arc::clone(&channel.audio_track) as Arc<dyn TrackLocal + Send + Sync>)
         .await
     else {
         let _ = peer.close().await;
@@ -217,14 +288,14 @@ async fn subscribe_handler(
     };
 
     // Drain video RTCP (PLI/FIR) so packet loss on Wi-Fi triggers immediate keyframe recovery
-    let pub_for_rtcp = Arc::clone(&publisher);
+    let ch_for_rtcp = Arc::clone(&channel);
     tokio::spawn(async move {
         let mut last_pli = Instant::now() - Duration::from_secs(5);
         let mut rtcp_buf = vec![0u8; 1500];
         while let Ok((pkts, _)) = video_sender.read(&mut rtcp_buf).await {
             if !pkts.is_empty() && last_pli.elapsed() >= Duration::from_millis(350) {
                 last_pli = Instant::now();
-                let _ = pub_for_rtcp.cmd_tx.send(r#"{"type":"keyframe"}"#.to_string());
+                ch_for_rtcp.send_cmd(r#"{"type":"keyframe"}"#).await;
             }
         }
     });
@@ -296,10 +367,9 @@ async fn subscribe_handler(
             .into_response();
     };
 
-    // Request an immediate keyframe from the publisher so the viewer renders right away.
-    let _ = publisher.cmd_tx.send(r#"{"type":"keyframe"}"#.to_string());
-    if let Some(kf) = publisher.last_keyframe.lock().await.clone() {
-        let vt = Arc::clone(&publisher.video_track);
+    channel.send_cmd(r#"{"type":"keyframe"}"#).await;
+    if let Some(kf) = channel.last_keyframe.lock().await.clone() {
+        let vt = Arc::clone(&channel.video_track);
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(180)).await;
             let _ = vt
@@ -336,42 +406,20 @@ async fn handle_ingest_ws(socket: WebSocket, pc_id: String, state: Arc<AppState>
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<String>();
 
-    let video_track = Arc::new(TrackLocalStaticSample::new(
-        RTCRtpCodecCapability {
-            mime_type: MIME_TYPE_H264.to_owned(),
-            ..Default::default()
-        },
-        "video".to_owned(),
-        format!("thalix-{}", pc_id),
-    ));
-
-    let audio_track = Arc::new(TrackLocalStaticSample::new(
-        RTCRtpCodecCapability {
-            mime_type: MIME_TYPE_OPUS.to_owned(),
-            ..Default::default()
-        },
-        "audio".to_owned(),
-        format!("thalix-{}", pc_id),
-    ));
-
-    let publisher = Arc::new(Publisher {
-        video_track: Arc::clone(&video_track),
-        audio_track: Arc::clone(&audio_track),
-        cmd_tx: cmd_tx.clone(),
-        last_keyframe: Mutex::new(None),
-    });
-
+    let channel = state.get_or_create_channel(&pc_id).await;
+    let my_sid = channel.session_id.fetch_add(1, Ordering::AcqRel) + 1;
     {
-        let mut pubs = state.publishers.write().await;
-        pubs.insert(pc_id.clone(), Arc::clone(&publisher));
+        *channel.cmd_tx.lock().await = Some(cmd_tx.clone());
     }
+    channel.active.store(true, Ordering::Release);
 
-    // If this PC is already the active audio target, tell it to enable audio immediately.
+    // Sync audio state & request immediate keyframe for any already-subscribed TVs/Admins
     let audio_on = state.audio_pc_id.read().await.as_deref() == Some(pc_id.as_str());
     let _ = cmd_tx.send(format!(
         r#"{{"type":"audio_control","enabled":{}}}"#,
         if audio_on { "true" } else { "false" }
     ));
+    let _ = cmd_tx.send(r#"{"type":"keyframe"}"#.to_string());
 
     let writer_task = tokio::spawn(async move {
         while let Some(cmd) = cmd_rx.recv().await {
@@ -381,7 +429,8 @@ async fn handle_ingest_ws(socket: WebSocket, pc_id: String, state: Arc<AppState>
         }
     });
 
-    let mut opus_encoder = OpusEncoder::new(SampleRate::Hz48000, Channels::Mono, Application::LowDelay).ok();
+    let mut opus_encoder =
+        OpusEncoder::new(SampleRate::Hz48000, Channels::Mono, Application::LowDelay).ok();
     let mut opus_out = vec![0u8; 4000];
     let mut pcm_buf: Vec<i16> = Vec::with_capacity(960);
     let mut last_video_ts: Option<u32> = None;
@@ -403,9 +452,10 @@ async fn handle_ingest_ws(socket: WebSocket, pc_id: String, state: Arc<AppState>
                     last_video_ts = Some(ts_ms);
                     let frame_bytes = Bytes::copy_from_slice(payload);
                     if contains_idr_nal(payload) {
-                        *publisher.last_keyframe.lock().await = Some(frame_bytes.clone());
+                        *channel.last_keyframe.lock().await = Some(frame_bytes.clone());
                     }
-                    let _ = video_track
+                    let _ = channel
+                        .video_track
                         .write_sample(&Sample {
                             data: frame_bytes,
                             duration: Duration::from_millis(dur_ms),
@@ -423,10 +473,10 @@ async fn handle_ingest_ws(socket: WebSocket, pc_id: String, state: Arc<AppState>
                         for chunk in payload.chunks_exact(2) {
                             pcm_buf.push(i16::from_le_bytes([chunk[0], chunk[1]]));
                         }
-                        // Encode in 20ms (960 samples @ 48 kHz) frames
                         for frame in pcm_buf.chunks_exact(960) {
                             if let Ok(len) = enc.encode(frame, &mut opus_out) {
-                                let _ = audio_track
+                                let _ = channel
+                                    .audio_track
                                     .write_sample(&Sample {
                                         data: Bytes::copy_from_slice(&opus_out[..len]),
                                         duration: Duration::from_millis(20),
@@ -444,11 +494,9 @@ async fn handle_ingest_ws(socket: WebSocket, pc_id: String, state: Arc<AppState>
     }
 
     writer_task.abort();
-    let mut pubs = state.publishers.write().await;
-    if let Some(existing) = pubs.get(&pc_id) {
-        if Arc::ptr_eq(existing, &publisher) {
-            pubs.remove(&pc_id);
-        }
+    if channel.session_id.load(Ordering::Acquire) == my_sid {
+        channel.active.store(false, Ordering::Release);
+        *channel.cmd_tx.lock().await = None;
     }
 }
 
@@ -507,7 +555,7 @@ async fn main() {
     let state = Arc::new(AppState {
         api,
         secret,
-        publishers: RwLock::new(HashMap::new()),
+        channels: RwLock::new(HashMap::new()),
         audio_pc_id: RwLock::new(None),
     });
 
