@@ -2980,7 +2980,7 @@ async def api_register_mobile_device(payload: MobileRegisterRequest, request: Re
             existing.name = payload.name.strip()
         if is_admin:
             existing.status = "accepted"
-        if existing.status == "accepted" and not existing.device_token_hash:
+        if existing.status == "accepted":
             raw_token = secrets.token_urlsafe(32)
             existing.device_token_hash = _hash_secret(raw_token)
     _persist_pcs_meta()

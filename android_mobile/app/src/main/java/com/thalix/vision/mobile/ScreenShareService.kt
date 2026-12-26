@@ -376,6 +376,7 @@ class ScreenShareService : Service() {
                     put("hostname", pcName)
                     put("resolution", "${captureWidth}x${captureHeight}")
                     put("device_token", tok)
+                    put("re_request", true)
                 }
                 webSocket.send(reg.toString())
             }
@@ -404,7 +405,7 @@ class ScreenShareService : Service() {
                         } else {
                             captureHandler?.post { stopH264SfuStream() }
                         }
-                        if (st == "rejected") {
+                        if (st == "rejected" || st == "token_required") {
                             stopSharing()
                             stopSelf()
                         }
