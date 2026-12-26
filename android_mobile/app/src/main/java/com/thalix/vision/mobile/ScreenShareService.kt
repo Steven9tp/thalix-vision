@@ -670,14 +670,18 @@ class ScreenShareService : Service() {
                                         lastEncodedFrameAt = System.currentTimeMillis()
                                         if (!announcedReady) {
                                             announcedReady = true
-                                            try {
-                                                webSocket?.send(
-                                                    JSONObject().apply {
-                                                        put("type", "webrtc_ready")
-                                                        put("ready", true)
-                                                    }.toString()
-                                                )
-                                            } catch (_: Exception) {}
+                                            captureHandler?.postDelayed({
+                                                if (isRunning && h264Active) {
+                                                    try {
+                                                        webSocket?.send(
+                                                            JSONObject().apply {
+                                                                put("type", "webrtc_ready")
+                                                                put("ready", true)
+                                                            }.toString()
+                                                        )
+                                                    } catch (_: Exception) {}
+                                                }
+                                            }, 350L)
                                         }
                                     }
                                 }

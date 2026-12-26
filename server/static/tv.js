@@ -312,10 +312,16 @@
     if (nameSpan) nameSpan.textContent = pc.name;
     const pnlBox = tile.querySelector(".tv-pnl-box");
     if (pnlBox) pnlBox.innerHTML = buildDualPnlHtml(pc.pnl);
-    if (pc.webrtc_ready && window.ThalixWebRTC && !window.ThalixWebRTC.isConnected(pc.pc_id)) {
-      const vid = tile.querySelector("video.webrtc-video");
-      if (vid) {
-        window.ThalixWebRTC.attach(pc.pc_id, vid, tvConfig.audio_pc_id === pc.pc_id && !tvLocalMuted);
+    if (window.ThalixWebRTC) {
+      if (pc.online && pc.webrtc_ready) {
+        if (!window.ThalixWebRTC.isConnected(pc.pc_id)) {
+          const vid = tile.querySelector("video.webrtc-video");
+          if (vid) {
+            window.ThalixWebRTC.attach(pc.pc_id, vid, tvConfig.audio_pc_id === pc.pc_id && !tvLocalMuted);
+          }
+        }
+      } else {
+        window.ThalixWebRTC.detach(pc.pc_id);
       }
     }
     return true;

@@ -1316,6 +1316,7 @@ class PCState:
     last_seen: float = 0.0
     last_frame: str = ""
     last_frame_format: str = "jpeg"
+    webrtc_announced: bool = False
     websocket: WebSocket | None = field(default=None, repr=False)
 
     def to_public_dict(self, include_frame: bool = True) -> dict[str, Any]:
@@ -3412,10 +3413,14 @@ async def ws_agent(websocket: WebSocket) -> None:
 
             elif msg_type == "webrtc_ready" and pc_id and pc_id in pcs:
                 global _sfu_pub_cache
+                await asyncio.sleep(0.25)
                 _sfu_pub_cache = (0.0, set())
                 state = pcs[pc_id]
                 state.last_seen = time.time()
-                payload = {"type": "pc_status", "pc": state.to_public_dict(include_frame=False)}
+                pub_dict = state.to_public_dict(include_frame=False)
+                if pub_dict.get("webrtc_ready"):
+                    state.webrtc_announced = True
+                payload = {"type": "pc_status", "pc": pub_dict}
                 if state.status == "accepted":
                     await broadcast_to_tvs(payload)
                 await broadcast_to_masters(payload)
@@ -3461,13 +3466,21 @@ async def ws_agent(websocket: WebSocket) -> None:
                             viewer.enqueue_audio(raw_aud)
 
             elif msg_type == "heartbeat" and pc_id and pc_id in pcs:
-                pcs[pc_id].last_seen = time.time()
-                pcs[pc_id].online = True
+                st_hb = pcs[pc_id]
+                st_hb.last_seen = time.time()
+                st_hb.online = True
+                if st_hb.status == "accepted" and not st_hb.webrtc_announced:
+                    if pc_id.lower() in _sfu_publishers_sync():
+                        st_hb.webrtc_announced = True
+                        hb_payload = {"type": "pc_status", "pc": st_hb.to_public_dict(include_frame=False)}
+                        await broadcast_to_tvs(hb_payload)
+                        await broadcast_to_masters(hb_payload)
     except (WebSocketDisconnect, Exception):
         pass
     finally:
         if pc_id and pc_id in pcs and pcs[pc_id].websocket is websocket:
             pcs[pc_id].online = False
+            pcs[pc_id].webrtc_announced = False
             pcs[pc_id].websocket = None
             payload = {
                 "type": "pc_status",
