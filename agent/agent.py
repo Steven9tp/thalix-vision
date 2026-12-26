@@ -401,6 +401,14 @@ async def run_agent(
                                         sfu_t = str(data.get("sfu_token") or "")
                                         if sfu_p > 0:
                                             _ensure_rust_capture(sfu_p, sfu_t)
+                                            async def _announce_rtc() -> None:
+                                                await asyncio.sleep(1.0)
+                                                if _rust_capture_alive():
+                                                    try:
+                                                        await ws.send(json.dumps({"type": "webrtc_ready", "ready": True}))
+                                                    except Exception:
+                                                        pass
+                                            asyncio.create_task(_announce_rtc())
                                     else:
                                         _stop_rust_capture(rust_cap_proc)
                                         rust_cap_proc = None

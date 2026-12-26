@@ -3410,6 +3410,16 @@ async def ws_agent(websocket: WebSocket) -> None:
                     except Exception:
                         pass
 
+            elif msg_type == "webrtc_ready" and pc_id and pc_id in pcs:
+                global _sfu_pub_cache
+                _sfu_pub_cache = (0.0, set())
+                state = pcs[pc_id]
+                state.last_seen = time.time()
+                payload = {"type": "pc_status", "pc": state.to_public_dict(include_frame=False)}
+                if state.status == "accepted":
+                    await broadcast_to_tvs(payload)
+                await broadcast_to_masters(payload)
+
             elif msg_type == "frame" and pc_id and pc_id in pcs:
                 frame_b64 = data.get("data", "")
                 if not frame_b64:

@@ -490,7 +490,20 @@ class ScreenShareService : Service() {
             }
             val req = Request.Builder().url(url).build()
             sfuWebSocket = client.newWebSocket(req, object : WebSocketListener() {
-                override fun onMessage(ws: WebSocket, text: String) {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    val b = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }
+                    try { videoEncoder?.setParameters(b) } catch (_: Exception) {}
+                    try {
+                        this@ScreenShareService.webSocket?.send(
+                            JSONObject().apply {
+                                put("type", "webrtc_ready")
+                                put("ready", true)
+                            }.toString()
+                        )
+                    } catch (_: Exception) {}
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
                     try {
                         val obj = JSONObject(text)
                         when (obj.optString("type")) {
@@ -509,12 +522,17 @@ class ScreenShareService : Service() {
                     } catch (_: Exception) {}
                 }
 
-                override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     sfuWebSocket = null
+                    // Si el SFU no responde (p.ej. puerto 8081 bloqueado), volver a JPEG al instante
+                    captureHandler?.post { stopH264SfuStream() }
                 }
 
-                override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     sfuWebSocket = null
+                    if (isRunning && h264Active) {
+                        captureHandler?.post { stopH264SfuStream() }
+                    }
                 }
             })
 
