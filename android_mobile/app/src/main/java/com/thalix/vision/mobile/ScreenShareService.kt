@@ -369,7 +369,7 @@ class ScreenShareService : Service() {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ThalixVision:ScreenShare").apply {
                 setReferenceCounted(false)
-                acquire(6 * 60 * 60 * 1000L)
+                acquire()
             }
         } catch (_: Exception) {}
         try {
@@ -589,76 +589,7 @@ class ScreenShareService : Service() {
             streamStartMs = System.currentTimeMillis()
             h264Active = true
 
-            val url = buildString {
-                append("ws://").append(serverIp).append(":").append(sfuPort)
-                append("/ingest/").append(pcId)
-                if (sfuToken.isNotBlank()) append("?token=").append(sfuToken)
-            }
-            val req = Request.Builder().url(url).build()
-            sfuWebSocket = client.newWebSocket(req, object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    val b = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }
-                    try { videoEncoder?.setParameters(b) } catch (_: Exception) {}
-                    try {
-                        this@ScreenShareService.webSocket?.send(
-                            JSONObject().apply {
-                                put("type", "webrtc_ready")
-                                put("ready", true)
-                            }.toString()
-                        )
-                    } catch (_: Exception) {}
-                }
-
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    try {
-                        val obj = JSONObject(text)
-                        when (obj.optString("type")) {
-                            "keyframe" -> {
-                                val b = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }
-                                try { videoEncoder?.setParameters(b) } catch (_: Exception) {}
-                            }
-                            "audio_control" -> {
-                                if (obj.optBoolean("enabled", false)) {
-                                    startAudioCapture(true)
-                                } else {
-                                    stopAudioCapture()
-                                }
-                            }
-                        }
-                    } catch (_: Exception) {}
-                }
-
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    sfuWebSocket = null
-                    // Si el SFU no responde (p.ej. Wi-Fi/reposo), volver a JPEG al instante y reintentar H.264
-                    captureHandler?.post {
-                        stopH264SfuStream()
-                        if (isRunning && sfuPort > 0 && currentStatus == "accepted") {
-                            captureHandler?.postDelayed({
-                                if (isRunning && !h264Active && sfuPort > 0 && currentStatus == "accepted") {
-                                    startH264SfuStream()
-                                }
-                            }, 3000L)
-                        }
-                    }
-                }
-
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    sfuWebSocket = null
-                    if (isRunning && h264Active) {
-                        captureHandler?.post {
-                            stopH264SfuStream()
-                            if (isRunning && sfuPort > 0 && currentStatus == "accepted") {
-                                captureHandler?.postDelayed({
-                                    if (isRunning && !h264Active && sfuPort > 0 && currentStatus == "accepted") {
-                                        startH264SfuStream()
-                                    }
-                                }, 3000L)
-                            }
-                        }
-                    }
-                }
-            })
+            connectSfuWebSocket()
 
             encoderThread = Thread {
                 val info = MediaCodec.BufferInfo()
@@ -667,7 +598,7 @@ class ScreenShareService : Service() {
                 try {
                     while (h264Active && isRunning) {
                         val nowLoop = System.currentTimeMillis()
-                        if (nowLoop - lastKfReq >= 2500L) {
+                        if (nowLoop - lastKfReq >= 2000L) {
                             lastKfReq = nowLoop
                             val b = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }
                             try { codec.setParameters(b) } catch (_: Exception) {}
@@ -677,7 +608,27 @@ class ScreenShareService : Service() {
                             try { webSocket?.send(JSONObject().apply { put("type", "heartbeat") }.toString()) } catch (_: Exception) {}
                         }
                         val idx = codec.dequeueOutputBuffer(info, 25_000L)
-                        if (idx >= 0) {
+                        if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                            try {
+                                val outFmt = codec.outputFormat
+                                val csd0 = outFmt.getByteBuffer("csd-0")
+                                val csd1 = outFmt.getByteBuffer("csd-1")
+                                val baos = ByteArrayOutputStream()
+                                if (csd0 != null) {
+                                    val dup = csd0.duplicate()
+                                    val arr = ByteArray(dup.remaining())
+                                    dup.get(arr)
+                                    baos.write(arr)
+                                }
+                                if (csd1 != null) {
+                                    val dup = csd1.duplicate()
+                                    val arr = ByteArray(dup.remaining())
+                                    dup.get(arr)
+                                    baos.write(arr)
+                                }
+                                if (baos.size() > 0) cachedSpsPps = baos.toByteArray()
+                            } catch (_: Exception) {}
+                        } else if (idx >= 0) {
                             val outBuf: ByteBuffer? = codec.getOutputBuffer(idx)
                             if (outBuf != null && info.size > 0) {
                                 outBuf.position(info.offset)
@@ -722,6 +673,75 @@ class ScreenShareService : Service() {
         } catch (_: Exception) {
             stopH264SfuStream()
         }
+    }
+
+    private fun connectSfuWebSocket() {
+        if (!isRunning || !h264Active || sfuPort <= 0) return
+        val client = wsClient ?: return
+        try { sfuWebSocket?.close(1000, "reconnect") } catch (_: Exception) {}
+        sfuWebSocket = null
+        val url = buildString {
+            append("ws://").append(serverIp).append(":").append(sfuPort)
+            append("/ingest/").append(pcId)
+            if (sfuToken.isNotBlank()) append("?token=").append(sfuToken)
+        }
+        val req = Request.Builder().url(url).build()
+        sfuWebSocket = client.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                val b = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }
+                try { videoEncoder?.setParameters(b) } catch (_: Exception) {}
+                try {
+                    this@ScreenShareService.webSocket?.send(
+                        JSONObject().apply {
+                            put("type", "webrtc_ready")
+                            put("ready", true)
+                        }.toString()
+                    )
+                } catch (_: Exception) {}
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                try {
+                    val obj = JSONObject(text)
+                    when (obj.optString("type")) {
+                        "keyframe" -> {
+                            val b = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }
+                            try { videoEncoder?.setParameters(b) } catch (_: Exception) {}
+                        }
+                        "audio_control" -> {
+                            if (obj.optBoolean("enabled", false)) {
+                                startAudioCapture(true)
+                            } else {
+                                stopAudioCapture()
+                            }
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (sfuWebSocket === webSocket) sfuWebSocket = null
+                // Mantener MediaCodec vivo y solo reconectar el WebSocket del SFU sin trabar la superficie
+                if (isRunning && h264Active && sfuPort > 0) {
+                    captureHandler?.postDelayed({
+                        if (isRunning && h264Active && sfuWebSocket == null) {
+                            connectSfuWebSocket()
+                        }
+                    }, 2000L)
+                }
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (sfuWebSocket === webSocket) sfuWebSocket = null
+                if (isRunning && h264Active && sfuPort > 0) {
+                    captureHandler?.postDelayed({
+                        if (isRunning && h264Active && sfuWebSocket == null) {
+                            connectSfuWebSocket()
+                        }
+                    }, 2000L)
+                }
+            }
+        })
     }
 
     private fun stopH264SfuStream() {

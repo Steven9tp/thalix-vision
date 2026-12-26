@@ -36,6 +36,11 @@ use webrtc::track::track_local::TrackLocal;
 
 type HmacSha256 = Hmac<Sha256>;
 
+enum WsOut {
+    Text(String),
+    Pong(Vec<u8>),
+}
+
 /// Persistent media channel per pc_id so connected TVs/Admins keep receiving
 /// seamlessly across phone/PC reconnects, screen-off/on, rotation, or restarts.
 struct Channel {
@@ -43,7 +48,7 @@ struct Channel {
     audio_track: Arc<TrackLocalStaticSample>,
     active: AtomicBool,
     session_id: AtomicU64,
-    cmd_tx: Mutex<Option<mpsc::UnboundedSender<String>>>,
+    cmd_tx: Mutex<Option<mpsc::UnboundedSender<WsOut>>>,
     last_keyframe: Mutex<Option<Bytes>>,
 }
 
@@ -77,7 +82,7 @@ impl Channel {
 
     async fn send_cmd(&self, cmd: &str) {
         if let Some(tx) = self.cmd_tx.lock().await.as_ref() {
-            let _ = tx.send(cmd.to_string());
+            let _ = tx.send(WsOut::Text(cmd.to_string()));
         }
     }
 }
@@ -404,7 +409,7 @@ async fn ingest_handler(
 
 async fn handle_ingest_ws(socket: WebSocket, pc_id: String, state: Arc<AppState>) {
     let (mut ws_tx, mut ws_rx) = socket.split();
-    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<String>();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<WsOut>();
 
     let channel = state.get_or_create_channel(&pc_id).await;
     let my_sid = channel.session_id.fetch_add(1, Ordering::AcqRel) + 1;
@@ -415,15 +420,19 @@ async fn handle_ingest_ws(socket: WebSocket, pc_id: String, state: Arc<AppState>
 
     // Sync audio state & request immediate keyframe for any already-subscribed TVs/Admins
     let audio_on = state.audio_pc_id.read().await.as_deref() == Some(pc_id.as_str());
-    let _ = cmd_tx.send(format!(
+    let _ = cmd_tx.send(WsOut::Text(format!(
         r#"{{"type":"audio_control","enabled":{}}}"#,
         if audio_on { "true" } else { "false" }
-    ));
-    let _ = cmd_tx.send(r#"{"type":"keyframe"}"#.to_string());
+    )));
+    let _ = cmd_tx.send(WsOut::Text(r#"{"type":"keyframe"}"#.to_string()));
 
     let writer_task = tokio::spawn(async move {
-        while let Some(cmd) = cmd_rx.recv().await {
-            if ws_tx.send(Message::Text(cmd)).await.is_err() {
+        while let Some(out) = cmd_rx.recv().await {
+            let msg = match out {
+                WsOut::Text(s) => Message::Text(s),
+                WsOut::Pong(p) => Message::Pong(p),
+            };
+            if ws_tx.send(msg).await.is_err() {
                 break;
             }
         }
@@ -487,6 +496,9 @@ async fn handle_ingest_ws(socket: WebSocket, pc_id: String, state: Arc<AppState>
                         }
                     }
                 }
+            }
+            Message::Ping(payload) => {
+                let _ = cmd_tx.send(WsOut::Pong(payload));
             }
             Message::Close(_) => break,
             _ => {}

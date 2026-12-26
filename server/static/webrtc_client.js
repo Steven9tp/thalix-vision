@@ -12,6 +12,10 @@
       clearTimeout(entry.watchdogTimer);
       entry.watchdogTimer = null;
     }
+    if (entry.statsTimer) {
+      clearInterval(entry.statsTimer);
+      entry.statsTimer = null;
+    }
     try {
       entry.pc.ontrack = null;
       entry.pc.oniceconnectionstatechange = null;
@@ -96,6 +100,9 @@
       connected: false,
       retryTimer: null,
       watchdogTimer: null,
+      statsTimer: null,
+      lastFramesDecoded: -1,
+      stallCount: 0,
     };
     peers.set(pcId, entry);
 
@@ -161,6 +168,32 @@
           scheduleRetry(pcId, 2500);
         }
       }, 6000);
+
+      // Continuous freeze detector: if decoded video frames stall for ~12s, auto-recover
+      cur.statsTimer = setInterval(async () => {
+        const latest = peers.get(pcId);
+        if (!latest || latest !== cur || !latest.connected) return;
+        try {
+          const stats = await pc.getStats();
+          let decoded = -1;
+          stats.forEach((r) => {
+            if (r.type === "inbound-rtp" && r.kind === "video" && typeof r.framesDecoded === "number") {
+              decoded = r.framesDecoded;
+            }
+          });
+          if (decoded >= 0) {
+            if (decoded > latest.lastFramesDecoded) {
+              latest.lastFramesDecoded = decoded;
+              latest.stallCount = 0;
+            } else {
+              latest.stallCount += 1;
+              if (latest.stallCount >= 3) {
+                scheduleRetry(pcId, 600);
+              }
+            }
+          }
+        } catch (_) {}
+      }, 4000);
     } catch (_) {
       scheduleRetry(pcId, 3000);
     }
