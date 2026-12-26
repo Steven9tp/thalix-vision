@@ -20,3 +20,5 @@ android_mobile/local.properties
 
 # Datos de ejecución local / sesiones
 server/data/
+
+rust_engine/target/

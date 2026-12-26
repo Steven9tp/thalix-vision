@@ -1,5 +1,5 @@
 #define MyAppName "Thalix Vision"
-#define MyAppVersion "4.2.0"
+#define MyAppVersion "5.0.0"
 #define MyAppPublisher "Thalix"
 #define MyAppExeName "ThalixVision.exe"
 
@@ -45,6 +45,10 @@ Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Thalix V
 Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Thalix Vision App"" dir=in action=allow program=""{app}\{#MyAppExeName}"" profile=any enable=yes"; Flags: runhidden waituntilterminated
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Thalix Vision Puerto 8080"""; Flags: runhidden waituntilterminated
 Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Thalix Vision Puerto 8080"" dir=in action=allow protocol=TCP localport=8080 profile=any enable=yes"; Flags: runhidden waituntilterminated
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Thalix Vision SFU 8081"""; Flags: runhidden waituntilterminated
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Thalix Vision SFU 8081"" dir=in action=allow protocol=TCP localport=8081 profile=any enable=yes"; Flags: runhidden waituntilterminated
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Thalix Vision WebRTC 8082"""; Flags: runhidden waituntilterminated
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Thalix Vision WebRTC 8082"" dir=in action=allow protocol=UDP localport=8082 profile=any enable=yes"; Flags: runhidden waituntilterminated
 Filename: "{app}\{#MyAppExeName}"; Description: "Abrir Thalix Vision ahora"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait postinstall skipifnotsilent
 
@@ -59,6 +63,8 @@ var
   ResultCode: Integer;
 begin
   Exec('taskkill.exe', '/F /IM ThalixVision.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM thalix_sfu.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM thalix_capture.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Result := '';
 end;
 

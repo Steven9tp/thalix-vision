@@ -121,8 +121,25 @@
       object-fit: contain;
       background: #000000;
     }
-    .tv-grid-full.fit-cover .tv-tile img {
+    .tv-grid-full.fit-cover .tv-tile img,
+    .tv-grid-full.fit-cover .tv-tile video.webrtc-video {
       object-fit: cover;
+    }
+    .tv-tile video.webrtc-video {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      background: #000000;
+      display: none;
+    }
+    .tv-tile.webrtc-active video.webrtc-video {
+      display: block;
+    }
+    .tv-tile.webrtc-active img,
+    .tv-tile.webrtc-active .tv-tile-ph {
+      display: none !important;
     }
     .tv-tile-ph {
       color: #71717a;
@@ -432,7 +449,7 @@
       <span id="tv-clock" class="tv-clock">--:--:--</span>
     </div>
     <div class="tv-top-right">
-      <span id="tv-audio-pill" class="tv-pill-sm" hidden style="background:#ffffff;color:#111111;border-color:#ffffff;">🔊 Audio</span>
+      <span id="tv-audio-pill" class="tv-pill-sm" hidden style="background:#ffffff;color:#111111;border-color:#ffffff;">Audio</span>
       <button id="tv-update-pill" type="button" class="tv-pill-sm" hidden style="background:#ffffff;color:#111111;border-color:#ffffff;">Actualización</button>
       <span id="tv-page-badge" class="tv-pill-sm" hidden>1 / 1</span>
       <button id="tv-hint-pill" type="button" class="tv-pill-sm">Ajustes</button>
@@ -520,6 +537,7 @@
     </button>
   </aside>
 
-  <script src="/static/tv.js?v=19"></script>
+  <script src="/static/webrtc_client.js?v=1"></script>
+  <script src="/static/tv.js?v=20"></script>
 </body>
 </html>

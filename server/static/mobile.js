@@ -875,6 +875,7 @@
       <div class="mob-screen-card">
         <div class="mob-screen-thumb" data-open-detail="${escapeHtml(p.pc_id)}">
           <img data-id="${escapeHtml(p.pc_id)}" src="${p.online && p.frame ? `data:image/${p.frame_format === "webp" ? "webp" : "jpeg"};base64,${p.frame}` : ""}" style="${p.online && p.frame ? "" : "display:none"}" />
+          <video class="webrtc-video" data-webrtc-id="${escapeHtml(p.pc_id)}" autoplay playsinline muted></video>
           <span class="mob-screen-badge">${badgeTxt}</span>
         </div>
         <div class="mob-screen-name">${escapeHtml(p.name)}</div>
@@ -886,6 +887,18 @@
     }).join("");
 
     el.querySelectorAll("[data-open-detail]").forEach((t) => t.addEventListener("click", () => openDetailSheet(t.dataset.openDetail)));
+    if (window.ThalixWebRTC) {
+      const rtcIds = [];
+      el.querySelectorAll("video[data-webrtc-id]").forEach((v) => {
+        const pid = v.getAttribute("data-webrtc-id");
+        const pcObj = pid && pcsMap.get(pid);
+        if (pcObj && pcObj.online && pcObj.webrtc_ready) {
+          rtcIds.push(pid);
+          window.ThalixWebRTC.attach(pid, v, false);
+        }
+      });
+      window.ThalixWebRTC.sync(rtcIds);
+    }
   }
 
   document.getElementById("mob-btn-only-online")?.addEventListener("click", async () => {

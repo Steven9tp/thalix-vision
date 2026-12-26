@@ -1567,11 +1567,18 @@ function handlePcUpdate(pc) {
     img.alt = pc.name;
     img.style.display = "none";
 
+    const vid = document.createElement("video");
+    vid.className = "webrtc-video";
+    vid.autoplay = true;
+    vid.playsInline = true;
+    vid.muted = true;
+
     const placeholder = document.createElement("div");
     placeholder.className = "pc-placeholder";
     placeholder.innerHTML = `${MONITOR_SVG}<div>Sin servicio</div>`;
 
     screenWrap.appendChild(img);
+    screenWrap.appendChild(vid);
     screenWrap.appendChild(placeholder);
 
     const footer = document.createElement("div");
@@ -1701,6 +1708,14 @@ function handlePcUpdate(pc) {
     entry.img.src = frameDataUrl(pc.frame, pc.frame_format);
     entry.img.style.display = "block";
     entry.placeholder.style.display = "none";
+  }
+  const vidEl = entry.card.querySelector("video.webrtc-video");
+  if (vidEl && window.ThalixWebRTC) {
+    if (pc.online && pc.webrtc_ready) {
+      window.ThalixWebRTC.attach(pc.pc_id, vidEl, false);
+    } else {
+      window.ThalixWebRTC.detach(pc.pc_id);
+    }
   } else if (!pc.online) {
     entry.img.style.display = "none";
     entry.placeholder.style.display = "flex";

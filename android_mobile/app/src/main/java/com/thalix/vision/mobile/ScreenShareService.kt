@@ -22,16 +22,21 @@ import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.ImageReader
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import androidx.core.content.ContextCompat
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.util.Base64
 import android.util.DisplayMetrics
 import android.view.Display
+import android.view.Surface
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import okhttp3.OkHttpClient
@@ -39,8 +44,11 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -85,6 +93,16 @@ class ScreenShareService : Service() {
 
     private var wsClient: OkHttpClient? = null
     private var webSocket: WebSocket? = null
+    private var sfuWebSocket: WebSocket? = null
+    private var sfuPort: Int = 0
+    private var sfuToken: String = ""
+    private var videoEncoder: MediaCodec? = null
+    private var encoderSurface: Surface? = null
+    private var encoderThread: Thread? = null
+    @Volatile private var h264Active: Boolean = false
+    private var cachedSpsPps: ByteArray? = null
+    private var streamStartMs: Long = 0L
+
     private var audioRecord: AudioRecord? = null
     private var audioThread: Thread? = null
     @Volatile private var audioStreaming: Boolean = false
@@ -256,6 +274,14 @@ class ScreenShareService : Service() {
     private fun checkAndResizeDisplay() {
         if (!isRunning || virtualDisplay == null) return
         val (newW, newH, newDpi) = computeCaptureSize()
+        if (h264Active) {
+            val encW = max(320, (newW and 0xFFF0))
+            val encH = max(180, (newH and 0xFFF0))
+            if (encW == captureWidth && encH == captureHeight) return
+            stopH264SfuStream()
+            startH264SfuStream()
+            return
+        }
         if (newW == captureWidth && newH == captureHeight) return
 
         captureWidth = newW
@@ -367,15 +393,28 @@ class ScreenShareService : Service() {
                                 .edit().putString("device_token_$pcId", newTok).apply()
                         }
                         notifyState(st, true)
+                        if (st == "accepted") {
+                            val sp = obj.optInt("sfu_port", 0)
+                            val stoken = obj.optString("sfu_token", "")
+                            if (sp > 0) {
+                                sfuPort = sp
+                                sfuToken = stoken
+                                captureHandler?.post { startH264SfuStream() }
+                            }
+                        } else {
+                            captureHandler?.post { stopH264SfuStream() }
+                        }
                         if (st == "rejected") {
                             stopSharing()
                             stopSelf()
                         }
                     } else if (mtype == "audio_control") {
-                        if (obj.optBoolean("enabled", false)) {
-                            startAudioCapture()
-                        } else {
-                            stopAudioCapture()
+                        if (!h264Active) {
+                            if (obj.optBoolean("enabled", false)) {
+                                startAudioCapture(false)
+                            } else {
+                                stopAudioCapture()
+                            }
                         }
                     }
                 } catch (_: Exception) {
@@ -400,8 +439,154 @@ class ScreenShareService : Service() {
         })
     }
 
+    private fun startH264SfuStream() {
+        if (!isRunning || sfuPort <= 0 || h264Active) return
+        val mp = mediaProjection ?: return
+        val client = wsClient ?: return
+        try {
+            val (rawW, rawH, dpi) = computeCaptureSize()
+            val encW = max(320, (rawW and 0xFFF0))
+            val encH = max(180, (rawH and 0xFFF0))
+            captureWidth = encW
+            captureHeight = encH
+            captureDpi = dpi
+
+            val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, encW, encH).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, 2_500_000)
+                setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    setInteger(MediaFormat.KEY_LATENCY, 0)
+                }
+            }
+            val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            val surf = codec.createInputSurface()
+            codec.start()
+
+            // Switch VirtualDisplay directly to MediaCodec hardware surface (zero Bitmap/JPEG overhead)
+            try { virtualDisplay?.setSurface(surf) } catch (_: Exception) {
+                try { virtualDisplay?.release() } catch (_: Exception) {}
+                virtualDisplay = mp.createVirtualDisplay(
+                    "ThalixVisionMobile",
+                    encW, encH, dpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    surf, null, captureHandler
+                )
+            }
+            try { virtualDisplay?.resize(encW, encH, dpi) } catch (_: Exception) {}
+
+            videoEncoder = codec
+            encoderSurface = surf
+            cachedSpsPps = null
+            streamStartMs = System.currentTimeMillis()
+            h264Active = true
+
+            val url = buildString {
+                append("ws://").append(serverIp).append(":").append(sfuPort)
+                append("/ingest/").append(pcId)
+                if (sfuToken.isNotBlank()) append("?token=").append(sfuToken)
+            }
+            val req = Request.Builder().url(url).build()
+            sfuWebSocket = client.newWebSocket(req, object : WebSocketListener() {
+                override fun onMessage(ws: WebSocket, text: String) {
+                    try {
+                        val obj = JSONObject(text)
+                        when (obj.optString("type")) {
+                            "keyframe" -> {
+                                val b = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }
+                                try { videoEncoder?.setParameters(b) } catch (_: Exception) {}
+                            }
+                            "audio_control" -> {
+                                if (obj.optBoolean("enabled", false)) {
+                                    startAudioCapture(true)
+                                } else {
+                                    stopAudioCapture()
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {}
+                }
+
+                override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                    sfuWebSocket = null
+                }
+
+                override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                    sfuWebSocket = null
+                }
+            })
+
+            encoderThread = Thread {
+                val info = MediaCodec.BufferInfo()
+                try {
+                    while (h264Active && isRunning) {
+                        val idx = codec.dequeueOutputBuffer(info, 25_000L)
+                        if (idx >= 0) {
+                            val outBuf: ByteBuffer? = codec.getOutputBuffer(idx)
+                            if (outBuf != null && info.size > 0) {
+                                outBuf.position(info.offset)
+                                outBuf.limit(info.offset + info.size)
+                                val data = ByteArray(info.size)
+                                outBuf.get(data)
+                                if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                                    cachedSpsPps = data
+                                } else {
+                                    val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                                    val sps = if (isKey) cachedSpsPps else null
+                                    val totalLen = 5 + (sps?.size ?: 0) + data.size
+                                    val pkt = ByteArray(totalLen)
+                                    pkt[0] = 0x01
+                                    val ts = (System.currentTimeMillis() - streamStartMs).toInt()
+                                    pkt[1] = ((ts ushr 24) and 0xFF).toByte()
+                                    pkt[2] = ((ts ushr 16) and 0xFF).toByte()
+                                    pkt[3] = ((ts ushr 8) and 0xFF).toByte()
+                                    pkt[4] = (ts and 0xFF).toByte()
+                                    var off = 5
+                                    if (sps != null) {
+                                        System.arraycopy(sps, 0, pkt, off, sps.size)
+                                        off += sps.size
+                                    }
+                                    System.arraycopy(data, 0, pkt, off, data.size)
+                                    val ws = sfuWebSocket
+                                    if (ws != null && ws.queueSize() < 400_000L) {
+                                        ws.send(pkt.toByteString(0, pkt.size))
+                                    }
+                                }
+                            }
+                            codec.releaseOutputBuffer(idx, false)
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+        } catch (_: Exception) {
+            stopH264SfuStream()
+        }
+    }
+
+    private fun stopH264SfuStream() {
+        h264Active = false
+        try { sfuWebSocket?.close(1000, "stopped") } catch (_: Exception) {}
+        sfuWebSocket = null
+        try { videoEncoder?.stop() } catch (_: Exception) {}
+        try { videoEncoder?.release() } catch (_: Exception) {}
+        videoEncoder = null
+        try { encoderSurface?.release() } catch (_: Exception) {}
+        encoderSurface = null
+        encoderThread = null
+        // Restore ImageReader surface if still running
+        if (isRunning && imageReader != null) {
+            try { virtualDisplay?.setSurface(imageReader!!.surface) } catch (_: Exception) {}
+        }
+    }
+
     @SuppressLint("MissingPermission")
-    private fun startAudioCapture() {
+    private fun startAudioCapture(useSfuBinary: Boolean = false) {
         if (audioStreaming || !isRunning) return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         val mp = mediaProjection ?: return
@@ -414,7 +599,7 @@ class ScreenShareService : Service() {
                 .addMatchingUsage(AudioAttributes.USAGE_GAME)
                 .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
                 .build()
-            val sampleRate = 16000
+            val sampleRate = if (useSfuBinary) 48000 else 16000
             val format = AudioFormat.Builder()
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                 .setSampleRate(sampleRate)
@@ -423,7 +608,7 @@ class ScreenShareService : Service() {
             val minBuf = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             val rec = AudioRecord.Builder()
                 .setAudioFormat(format)
-                .setBufferSizeInBytes(max(minBuf, 4096))
+                .setBufferSizeInBytes(max(minBuf, if (useSfuBinary) 7680 else 4096))
                 .setAudioPlaybackCaptureConfig(config)
                 .build()
             if (rec.state != AudioRecord.STATE_INITIALIZED) {
@@ -434,23 +619,38 @@ class ScreenShareService : Service() {
             audioStreaming = true
             rec.startRecording()
             audioThread = Thread {
-                val chunkBytes = 640 * 2 // 40ms @ 16kHz mono PCM16
+                val chunkBytes = if (useSfuBinary) 960 * 2 else 640 * 2 // 20ms @ 48kHz or 40ms @ 16kHz
                 val buf = ByteArray(chunkBytes)
                 try {
                     while (audioStreaming && isRunning) {
                         val read = rec.read(buf, 0, buf.size)
                         if (read > 0) {
-                            val ws = webSocket
-                            if (ws != null && ws.queueSize() < MAX_WS_QUEUE_BYTES) {
-                                val slice = if (read == buf.size) buf else buf.copyOf(read)
-                                val b64 = Base64.encodeToString(slice, Base64.NO_WRAP)
-                                val msg = JSONObject().apply {
-                                    put("type", "audio")
-                                    put("sample_rate", sampleRate)
-                                    put("channels", 1)
-                                    put("data", b64)
-                                }.toString()
-                                ws.send(msg)
+                            if (useSfuBinary) {
+                                val sws = sfuWebSocket
+                                if (sws != null && sws.queueSize() < 120_000L && read == chunkBytes) {
+                                    val pkt = ByteArray(5 + read)
+                                    pkt[0] = 0x02
+                                    val ts = (System.currentTimeMillis() - streamStartMs).toInt()
+                                    pkt[1] = ((ts ushr 24) and 0xFF).toByte()
+                                    pkt[2] = ((ts ushr 16) and 0xFF).toByte()
+                                    pkt[3] = ((ts ushr 8) and 0xFF).toByte()
+                                    pkt[4] = (ts and 0xFF).toByte()
+                                    System.arraycopy(buf, 0, pkt, 5, read)
+                                    sws.send(pkt.toByteString(0, pkt.size))
+                                }
+                            } else {
+                                val ws = webSocket
+                                if (ws != null && ws.queueSize() < MAX_WS_QUEUE_BYTES) {
+                                    val slice = if (read == buf.size) buf else buf.copyOf(read)
+                                    val b64 = Base64.encodeToString(slice, Base64.NO_WRAP)
+                                    val msg = JSONObject().apply {
+                                        put("type", "audio")
+                                        put("sample_rate", sampleRate)
+                                        put("channels", 1)
+                                        put("data", b64)
+                                    }.toString()
+                                    ws.send(msg)
+                                }
                             }
                         }
                     }
@@ -481,6 +681,7 @@ class ScreenShareService : Service() {
     private fun stopSharing() {
         isRunning = false
         stopAudioCapture()
+        stopH264SfuStream()
         try {
             displayListener?.let { displayManager?.unregisterDisplayListener(it) }
         } catch (_: Exception) {}

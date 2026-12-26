@@ -1235,6 +1235,68 @@ def _build_pc_pnl(pc: "PCState") -> dict[str, Any]:
     }
 
 
+_sfu_pub_cache: tuple[float, set[str]] = (0.0, set())
+
+
+def _get_sfu_port() -> int:
+    try:
+        return int(os.environ.get("THALIX_SFU_PORT", "0") or 0)
+    except Exception:
+        return 0
+
+
+def _get_sfu_secret() -> str:
+    return str(os.environ.get("THALIX_SFU_SECRET", "") or "")
+
+
+def _sfu_token_for(pc_id: str) -> str:
+    sec = _get_sfu_secret()
+    if not sec:
+        return ""
+    return hmac.new(sec.encode("utf-8"), pc_id.strip().lower().encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _sfu_publishers_sync() -> set[str]:
+    global _sfu_pub_cache
+    sfu_port = _get_sfu_port()
+    if sfu_port <= 0:
+        return set()
+    now = time.monotonic()
+    if (now - _sfu_pub_cache[0]) < 1.0:
+        return _sfu_pub_cache[1]
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{sfu_port}/publishers", timeout=0.35) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            pubs = {str(x).strip().lower() for x in (data.get("publishers") or []) if str(x).strip()}
+            _sfu_pub_cache = (now, pubs)
+            return pubs
+    except Exception:
+        _sfu_pub_cache = (now, set())
+        return set()
+
+
+def _sfu_post_sync(path: str, payload: dict[str, Any], timeout: float = 3.0) -> tuple[int, dict[str, Any]]:
+    sfu_port = _get_sfu_port()
+    if sfu_port <= 0:
+        return 503, {"detail": "SFU no disponible"}
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{sfu_port}{path}",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as he:
+        try:
+            return he.code, json.loads(he.read().decode("utf-8"))
+        except Exception:
+            return he.code, {"detail": str(he)}
+    except Exception as exc:
+        return 503, {"detail": str(exc)}
+
+
 @dataclass
 class PCState:
     pc_id: str
@@ -1268,6 +1330,7 @@ class PCState:
             "resolution": self.resolution,
             "online": self.online,
             "last_seen": self.last_seen,
+            "webrtc_ready": self.pc_id.lower() in _sfu_publishers_sync(),
             "pnl": _build_pc_pnl(self),
         }
         if include_frame and self.last_frame:
@@ -1494,6 +1557,11 @@ async def _notify_agent_status(pc_id: str, new_token: str | None = None) -> None
             }
             if new_token:
                 msg["device_token"] = new_token
+            if state.status == "accepted":
+                sfu_p = _get_sfu_port()
+                if sfu_p > 0:
+                    msg["sfu_port"] = sfu_p
+                    msg["sfu_token"] = _sfu_token_for(pc_id)
             await state.websocket.send_text(json.dumps(msg))
         except Exception:
             pass
@@ -1557,6 +1625,8 @@ async def _auto_return_tv_to_grid(expected_until: float, target_tv_id: str = "al
 
 async def _sync_agent_audio_state() -> None:
     active_audio_pc = tv_config.get("audio_pc_id")
+    if _get_sfu_port() > 0:
+        await asyncio.to_thread(_sfu_post_sync, "/internal/audio-target", {"pc_id": active_audio_pc}, 1.0)
     for st in list(pcs.values()):
         if st.websocket:
             try:
@@ -2953,6 +3023,7 @@ async def api_delete_pc(pc_id: str, request: Request) -> JSONResponse:
         await _apply_tv_config("grid", None)
     if tv_config.get("audio_pc_id") == pc_id:
         tv_config["audio_pc_id"] = None
+        await _sync_agent_audio_state()
     if isinstance(tv_config.get("tv_overrides"), dict):
         for tid_ov in list(tv_config["tv_overrides"].keys()):
             ov = tv_config["tv_overrides"].get(tid_ov)
@@ -2969,6 +3040,30 @@ async def api_delete_pc(pc_id: str, request: Request) -> JSONResponse:
     await broadcast_to_tvs({"type": "pc_removed", "pc_id": pc_id, "tv_config": tv_config})
     await broadcast_to_masters({"type": "pc_removed", "pc_id": pc_id, "tv_config": tv_config})
     return JSONResponse({"ok": True})
+
+
+@app.post("/api/webrtc/subscribe/{pc_id}")
+async def api_webrtc_subscribe(
+    pc_id: str,
+    request: Request,
+    thalix_session: str | None = Cookie(default=None),
+    thalix_tv_token: str | None = Cookie(default=None),
+) -> JSONResponse:
+    sess = auth_manager.get_session(thalix_session)
+    is_admin = bool(sess and sess.get("role") == "admin")
+    tv_ok, _ = _is_tv_authorized(thalix_session, thalix_tv_token)
+    if not is_admin and not tv_ok:
+        raise HTTPException(status_code=401, detail="Sesión requerida.")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Oferta SDP inválida.")
+    code, data = await asyncio.to_thread(
+        _sfu_post_sync, f"/subscribe/{urllib.parse.quote(pc_id.strip().lower(), safe='')}", body, 4.0
+    )
+    if code >= 400:
+        raise HTTPException(status_code=code, detail=str(data.get("detail") or "Stream WebRTC no disponible."))
+    return JSONResponse(data)
 
 
 # ====== API GESTIÓN DE USUARIOS Y ROLES ======

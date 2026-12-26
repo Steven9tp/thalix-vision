@@ -312,6 +312,12 @@
     if (nameSpan) nameSpan.textContent = pc.name;
     const pnlBox = tile.querySelector(".tv-pnl-box");
     if (pnlBox) pnlBox.innerHTML = buildDualPnlHtml(pc.pnl);
+    if (pc.webrtc_ready && window.ThalixWebRTC && !window.ThalixWebRTC.isConnected(pc.pc_id)) {
+      const vid = tile.querySelector("video.webrtc-video");
+      if (vid) {
+        window.ThalixWebRTC.attach(pc.pc_id, vid, tvConfig.audio_pc_id === pc.pc_id && !tvLocalMuted);
+      }
+    }
     return true;
   }
 
@@ -378,6 +384,16 @@
       }
       tile.appendChild(img);
 
+      const vid = document.createElement("video");
+      vid.className = "webrtc-video";
+      vid.autoplay = true;
+      vid.playsInline = true;
+      vid.muted = !(tvConfig.audio_pc_id === pc.pc_id && !tvLocalMuted);
+      tile.appendChild(vid);
+      if (pc.webrtc_ready && window.ThalixWebRTC) {
+        window.ThalixWebRTC.attach(pc.pc_id, vid, tvConfig.audio_pc_id === pc.pc_id && !tvLocalMuted);
+      }
+
       const ph = document.createElement("div");
       ph.className = "tv-tile-ph";
       ph.textContent = pc.online ? "Esperando imagen…" : "Sin conexión";
@@ -416,6 +432,11 @@
 
       gridEl.appendChild(tile);
     });
+
+    if (window.ThalixWebRTC) {
+      window.ThalixWebRTC.sync(visible.filter((p) => p.webrtc_ready).map((p) => p.pc_id));
+      window.ThalixWebRTC.setAudioTarget(tvConfig.audio_pc_id, tvLocalMuted);
+    }
 
     highlightSelectedTile();
   }
@@ -546,10 +567,13 @@
     const aid = tvConfig.audio_pc_id;
     if (aid && !tvLocalMuted) {
       const pc = pcMap.get(aid);
-      pill.textContent = `🔊 ${pc ? pc.name : aid}`;
+      pill.textContent = `Audio: ${pc ? pc.name : aid}`;
       pill.hidden = false;
     } else {
       pill.hidden = true;
+    }
+    if (window.ThalixWebRTC) {
+      window.ThalixWebRTC.setAudioTarget(aid, tvLocalMuted);
     }
   }
 
@@ -975,7 +999,8 @@
         renderGrid(true);
         updateFocusCountdown();
       } else if (msg.type === "audio" && msg.pc_id && msg.data) {
-        if (tvConfig.audio_pc_id === msg.pc_id && !tvLocalMuted) {
+        const rtcHasAudio = window.ThalixWebRTC && window.ThalixWebRTC.isConnected(msg.pc_id);
+        if (!rtcHasAudio && tvConfig.audio_pc_id === msg.pc_id && !tvLocalMuted) {
           playPcm16Audio(msg.data, msg.sample_rate || 16000);
         }
       } else if (msg.type === "tv_session_sync") {

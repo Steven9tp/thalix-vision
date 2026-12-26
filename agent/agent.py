@@ -11,6 +11,7 @@ import json
 import queue
 import socket
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -71,6 +72,30 @@ def _enable_dpi_awareness() -> None:
             ctypes.windll.user32.SetProcessDPIAware()
         except Exception:
             pass
+
+
+def _find_rust_capture_bin() -> Path | None:
+    candidates = [
+        BASE_AGENT_DIR / "thalix_capture.exe",
+        BASE_AGENT_DIR.parent / "thalix_capture.exe",
+        BASE_AGENT_DIR.parent / "rust_engine" / "target" / "release" / "thalix_capture.exe",
+    ]
+    for p in candidates:
+        if p.exists() and p.is_file():
+            return p
+    return None
+
+
+def _stop_rust_capture(proc: subprocess.Popen | None) -> None:
+    if proc is not None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=2)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
 
 
 def load_config() -> dict:
@@ -310,6 +335,42 @@ async def run_agent(
                     last_frame_sent_mono = 0.0
                     audio_queue: asyncio.Queue[dict] = asyncio.Queue(maxsize=6)
                     audio_streamer = SystemAudioStreamer(asyncio.get_running_loop(), audio_queue)
+                    rust_cap_proc: subprocess.Popen | None = None
+
+                    def _ensure_rust_capture(sfu_port: int, sfu_token: str) -> None:
+                        nonlocal rust_cap_proc
+                        if rust_cap_proc is not None and rust_cap_proc.poll() is None:
+                            return
+                        if sfu_port <= 0:
+                            return
+                        bin_path = _find_rust_capture_bin()
+                        if not bin_path:
+                            return
+                        ingest_url = f"ws://{server_ip}:{sfu_port}/ingest/{pc_id}"
+                        if sfu_token:
+                            ingest_url += f"?token={sfu_token}"
+                        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                        try:
+                            rust_cap_proc = subprocess.Popen(
+                                [
+                                    str(bin_path),
+                                    "--url",
+                                    ingest_url,
+                                    "--fps",
+                                    str(max(15, min(60, int(fps)))),
+                                    "--max-width",
+                                    str(max_width),
+                                ],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                                creationflags=creation_flags,
+                            )
+                            audio_streamer.stop()
+                        except Exception:
+                            rust_cap_proc = None
+
+                    def _rust_capture_alive() -> bool:
+                        return bool(rust_cap_proc is not None and rust_cap_proc.poll() is None)
 
                     async def _audio_sender() -> None:
                         try:
@@ -336,10 +397,19 @@ async def run_agent(
                                         _save_device_token(server_ip, server_port, pc_id, tok)
                                     if st == "accepted":
                                         last_hash = None
+                                        sfu_p = int(data.get("sfu_port") or 0)
+                                        sfu_t = str(data.get("sfu_token") or "")
+                                        if sfu_p > 0:
+                                            _ensure_rust_capture(sfu_p, sfu_t)
+                                    else:
+                                        _stop_rust_capture(rust_cap_proc)
+                                        rust_cap_proc = None
                                     if on_status:
                                         on_status(st, nm)
                                 elif mtype == "audio_control":
-                                    if bool(data.get("enabled")):
+                                    if _rust_capture_alive():
+                                        audio_streamer.stop()
+                                    elif bool(data.get("enabled")):
                                         audio_streamer.start()
                                     else:
                                         audio_streamer.stop()
@@ -360,6 +430,9 @@ async def run_agent(
 
                             if _paused():
                                 last_hash = None
+                                if _rust_capture_alive():
+                                    _stop_rust_capture(rust_cap_proc)
+                                    rust_cap_proc = None
                                 if (time.monotonic() - last_hb_mono) >= 2.0:
                                     await ws.send(json.dumps({"type": "heartbeat", "paused": True}))
                                     last_hb_mono = time.monotonic()
@@ -368,6 +441,32 @@ async def run_agent(
 
                             t0 = time.perf_counter()
                             try:
+                                if _rust_capture_alive():
+                                    now_mono = time.monotonic()
+                                    if (now_mono - last_frame_sent_mono) >= 2.0:
+                                        img, frame_hash, _ = grab_screen_image(sct)
+                                        b64, fmt = await asyncio.to_thread(
+                                            encode_screen_frame, img, min(960, max_width), 62, False
+                                        )
+                                        await ws.send(
+                                            json.dumps(
+                                                {
+                                                    "type": "frame",
+                                                    "data": b64,
+                                                    "format": fmt,
+                                                    "timestamp": time.time(),
+                                                }
+                                            )
+                                        )
+                                        last_hash = frame_hash
+                                        last_frame_sent_mono = now_mono
+                                        last_hb_mono = now_mono
+                                    elif (now_mono - last_hb_mono) >= 2.0:
+                                        await ws.send(json.dumps({"type": "heartbeat"}))
+                                        last_hb_mono = now_mono
+                                    await asyncio.sleep(0.25)
+                                    continue
+
                                 img, frame_hash, _ = grab_screen_image(sct)
                                 now_mono = time.monotonic()
                                 if last_hash == frame_hash and (now_mono - last_frame_sent_mono) < 3.0:
@@ -396,6 +495,8 @@ async def run_agent(
                             elapsed = time.perf_counter() - t0
                             await asyncio.sleep(max(0.004, interval - elapsed))
                     finally:
+                        _stop_rust_capture(rust_cap_proc)
+                        rust_cap_proc = None
                         audio_streamer.stop()
                         reader_task.cancel()
                         audio_task.cancel()

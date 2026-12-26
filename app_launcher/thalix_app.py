@@ -176,6 +176,84 @@ def _version_tuple(v: str) -> tuple[int, ...]:
 server_instance: uvicorn.Server | None = None
 server_thread: threading.Thread | None = None
 server_running_port: int = 0
+sfu_process: subprocess.Popen | None = None
+SFU_SECRET_FILE = USER_STATE_DIR / "sfu_secret.txt"
+
+
+def _find_rust_binary(name: str) -> Path | None:
+    candidates = [
+        EXE_DIR / name,
+        APP_ROOT / name,
+        APP_ROOT / "rust_engine" / "target" / "release" / name,
+    ]
+    for p in candidates:
+        if p.exists() and p.is_file():
+            return p
+    return None
+
+
+def _get_or_create_sfu_secret() -> str:
+    try:
+        if SFU_SECRET_FILE.exists():
+            val = SFU_SECRET_FILE.read_text(encoding="utf-8").strip()
+            if len(val) >= 16:
+                return val
+        import secrets as _sec
+        val = _sec.token_hex(24)
+        SFU_SECRET_FILE.write_text(val, encoding="utf-8")
+        return val
+    except Exception:
+        return "thalix-local-sfu-secret"
+
+
+def _start_sfu(port: int) -> None:
+    global sfu_process
+    _stop_sfu()
+    sfu_bin = _find_rust_binary("thalix_sfu.exe")
+    if not sfu_bin:
+        os.environ["THALIX_SFU_PORT"] = "0"
+        return
+    sfu_http = port + 1
+    sfu_udp = port + 2
+    secret = _get_or_create_sfu_secret()
+    os.environ["THALIX_SFU_PORT"] = str(sfu_http)
+    os.environ["THALIX_SFU_UDP_PORT"] = str(sfu_udp)
+    os.environ["THALIX_SFU_SECRET"] = secret
+    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        sfu_process = subprocess.Popen(
+            [
+                str(sfu_bin),
+                "--http-port",
+                str(sfu_http),
+                "--udp-port",
+                str(sfu_udp),
+                "--secret",
+                secret,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=creation_flags,
+        )
+    except Exception:
+        sfu_process = None
+        os.environ["THALIX_SFU_PORT"] = "0"
+
+
+def _stop_sfu() -> None:
+    global sfu_process
+    proc = sfu_process
+    sfu_process = None
+    os.environ["THALIX_SFU_PORT"] = "0"
+    if proc is not None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=2)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
 agent_stop_event: threading.Event | None = None
 agent_pause_event: threading.Event | None = None
 explicit_logout: bool = False
@@ -409,6 +487,7 @@ def start_local_server(port: int = 8080) -> bool:
 
     from server import main as server_mod
 
+    _start_sfu(port)
     server_mod.set_server_port(port)
     cfg_kwargs: dict[str, Any] = dict(
         host="0.0.0.0",
@@ -444,6 +523,7 @@ def start_local_server(port: int = 8080) -> bool:
 
 def stop_local_server() -> None:
     global server_instance, server_thread, server_running_port
+    _stop_sfu()
     inst, th = server_instance, server_thread
     server_instance = None
     server_thread = None

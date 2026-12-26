@@ -6,7 +6,10 @@ block_cipher = None
 a = Analysis(
     ['../app_launcher/thalix_app.py'],
     pathex=['..'],
-    binaries=[],
+    binaries=[
+        ('../rust_engine/target/release/thalix_sfu.exe', '.'),
+        ('../rust_engine/target/release/thalix_capture.exe', '.'),
+    ],
     datas=[
         ('../server', 'server'),
         ('../agent', 'agent'),
