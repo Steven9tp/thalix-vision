@@ -21,6 +21,7 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -69,6 +70,11 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor("#09090b"))
             isFocusable = true
             isFocusableInTouchMode = true
+            webChromeClient = object : WebChromeClient() {
+                override fun getDefaultVideoPoster(): android.graphics.Bitmap {
+                    return android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
+                }
+            }
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true

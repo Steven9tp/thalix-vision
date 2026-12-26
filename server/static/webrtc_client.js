@@ -8,6 +8,10 @@
       clearTimeout(entry.retryTimer);
       entry.retryTimer = null;
     }
+    if (entry.watchdogTimer) {
+      clearTimeout(entry.watchdogTimer);
+      entry.watchdogTimer = null;
+    }
     try {
       entry.pc.ontrack = null;
       entry.pc.oniceconnectionstatechange = null;
@@ -15,12 +19,69 @@
     } catch (_) {}
     if (entry.videoEl) {
       try {
+        entry.videoEl.onloadeddata = null;
+        entry.videoEl.onplaying = null;
+        entry.videoEl.onresize = null;
         entry.videoEl.srcObject = null;
       } catch (_) {}
       const wrap = entry.videoEl.parentElement;
       if (wrap) wrap.classList.remove("webrtc-active");
     }
     peers.delete(pcId);
+  }
+
+  function applyAudioState(entry) {
+    if (!entry || !entry.videoEl) return;
+    const vid = entry.videoEl;
+    if (entry.isAudioActive && entry.connected) {
+      vid.muted = false;
+      vid.play().catch(() => {
+        // Fallback: keep video playing muted if WebView blocks unmuted play
+        vid.muted = true;
+        vid.play().catch(() => {});
+      });
+    } else {
+      vid.muted = true;
+    }
+  }
+
+  function revealWhenDecoded(pcId, entry) {
+    const vid = entry.videoEl;
+    if (!vid) return;
+    const tryReveal = () => {
+      const cur = peers.get(pcId);
+      if (!cur || cur !== entry || !cur.videoEl) return;
+      if (cur.videoEl.videoWidth > 0 && cur.videoEl.videoHeight > 0) {
+        if (cur.watchdogTimer) {
+          clearTimeout(cur.watchdogTimer);
+          cur.watchdogTimer = null;
+        }
+        cur.connected = true;
+        const wrap = cur.videoEl.parentElement;
+        if (wrap) wrap.classList.add("webrtc-active");
+        applyAudioState(cur);
+      }
+    };
+    vid.onloadeddata = tryReveal;
+    vid.onplaying = tryReveal;
+    vid.onresize = tryReveal;
+    tryReveal();
+  }
+
+  function scheduleRetry(pcId, delayMs = 2500) {
+    const cur = peers.get(pcId);
+    if (!cur || cur.retryTimer) return;
+    cur.connected = false;
+    const wrap = cur.videoEl && cur.videoEl.parentElement;
+    if (wrap) wrap.classList.remove("webrtc-active");
+    cur.retryTimer = setTimeout(() => {
+      const latest = peers.get(pcId);
+      if (latest && latest.videoEl && document.contains(latest.videoEl)) {
+        startPeer(pcId, latest.videoEl, latest.isAudioActive);
+      } else {
+        cleanupEntry(pcId);
+      }
+    }, delayMs);
   }
 
   async function startPeer(pcId, videoEl, isAudioActive) {
@@ -34,26 +95,39 @@
       isAudioActive: Boolean(isAudioActive),
       connected: false,
       retryTimer: null,
+      watchdogTimer: null,
     };
     peers.set(pcId, entry);
 
     pc.addTransceiver("video", { direction: "recvonly" });
     pc.addTransceiver("audio", { direction: "recvonly" });
 
+    const remoteStream = new MediaStream();
+
     pc.ontrack = (ev) => {
       const cur = peers.get(pcId);
       if (!cur || cur.pc !== pc) return;
-      const stream = (ev.streams && ev.streams[0]) || new MediaStream([ev.track]);
-      if (cur.videoEl.srcObject !== stream) {
-        cur.videoEl.srcObject = stream;
+      if (ev.track) {
+        remoteStream.addTrack(ev.track);
       }
-      cur.videoEl.muted = !cur.isAudioActive;
+      if (cur.videoEl.srcObject !== remoteStream) {
+        cur.videoEl.srcObject = remoteStream;
+      }
+      // Always start muted so autoplay NEVER pauses or shows a Play icon
+      cur.videoEl.muted = true;
       cur.videoEl.playsInline = true;
       cur.videoEl.autoplay = true;
+      cur.videoEl.controls = false;
+      revealWhenDecoded(pcId, cur);
       cur.videoEl.play().catch(() => {});
-      cur.connected = true;
-      const wrap = cur.videoEl.parentElement;
-      if (wrap) wrap.classList.add("webrtc-active");
+      // If only audio track arrived and audio is requested, allow audio even before video decodes
+      if (ev.track && ev.track.kind === "audio" && cur.isAudioActive) {
+        cur.videoEl.muted = false;
+        cur.videoEl.play().catch(() => {
+          cur.videoEl.muted = true;
+          cur.videoEl.play().catch(() => {});
+        });
+      }
     };
 
     pc.oniceconnectionstatechange = () => {
@@ -61,19 +135,7 @@
       if (!cur || cur.pc !== pc) return;
       const st = pc.iceConnectionState;
       if (st === "failed" || st === "disconnected" || st === "closed") {
-        cur.connected = false;
-        const wrap = cur.videoEl && cur.videoEl.parentElement;
-        if (wrap) wrap.classList.remove("webrtc-active");
-        if (!cur.retryTimer) {
-          cur.retryTimer = setTimeout(() => {
-            const latest = peers.get(pcId);
-            if (latest && latest.videoEl && document.contains(latest.videoEl)) {
-              startPeer(pcId, latest.videoEl, latest.isAudioActive);
-            } else {
-              cleanupEntry(pcId);
-            }
-          }, 2200);
-        }
+        scheduleRetry(pcId, 2200);
       }
     };
 
@@ -90,22 +152,17 @@
       const cur = peers.get(pcId);
       if (!cur || cur.pc !== pc) return;
       await pc.setRemoteDescription(new RTCSessionDescription(answer));
+
+      // Watchdog: if no video frame decodes within 6s, keep fallback <img> visible and retry
+      cur.watchdogTimer = setTimeout(() => {
+        const latest = peers.get(pcId);
+        if (!latest || latest !== cur) return;
+        if (!latest.connected || !latest.videoEl || latest.videoEl.videoWidth === 0) {
+          scheduleRetry(pcId, 2500);
+        }
+      }, 6000);
     } catch (_) {
-      const cur = peers.get(pcId);
-      if (!cur || cur.pc !== pc) return;
-      cur.connected = false;
-      const wrap = cur.videoEl && cur.videoEl.parentElement;
-      if (wrap) wrap.classList.remove("webrtc-active");
-      if (!cur.retryTimer) {
-        cur.retryTimer = setTimeout(() => {
-          const latest = peers.get(pcId);
-          if (latest && latest.videoEl && document.contains(latest.videoEl)) {
-            startPeer(pcId, latest.videoEl, latest.isAudioActive);
-          } else {
-            cleanupEntry(pcId);
-          }
-        }, 3000);
-      }
+      scheduleRetry(pcId, 3000);
     }
   }
 
@@ -116,22 +173,21 @@
       if (existing) {
         existing.isAudioActive = Boolean(isAudioActive);
         if (existing.videoEl === videoEl) {
-          videoEl.muted = !existing.isAudioActive;
-          if (existing.connected) {
+          applyAudioState(existing);
+          if (existing.connected && videoEl.videoWidth > 0) {
             const wrap = videoEl.parentElement;
             if (wrap) wrap.classList.add("webrtc-active");
           }
           return;
         }
-        // Re-bind existing stream to new DOM element without renegotiating
         if (existing.connected && existing.videoEl && existing.videoEl.srcObject) {
           const stream = existing.videoEl.srcObject;
           existing.videoEl = videoEl;
           videoEl.srcObject = stream;
-          videoEl.muted = !existing.isAudioActive;
+          videoEl.muted = true;
+          videoEl.controls = false;
+          revealWhenDecoded(pcId, existing);
           videoEl.play().catch(() => {});
-          const wrap = videoEl.parentElement;
-          if (wrap) wrap.classList.add("webrtc-active");
           return;
         }
       }
@@ -140,14 +196,8 @@
 
     setAudioTarget(audioPcId, localMuted = false) {
       for (const [id, entry] of peers.entries()) {
-        const shouldPlay = !localMuted && Boolean(audioPcId) && id === audioPcId;
-        entry.isAudioActive = shouldPlay;
-        if (entry.videoEl) {
-          entry.videoEl.muted = !shouldPlay;
-          if (shouldPlay) {
-            entry.videoEl.play().catch(() => {});
-          }
-        }
+        entry.isAudioActive = !localMuted && Boolean(audioPcId) && id === audioPcId;
+        applyAudioState(entry);
       }
     },
 

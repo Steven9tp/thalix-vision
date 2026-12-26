@@ -812,11 +812,12 @@
       background: #000000;
       display: none;
     }
+    .pc-screen-wrap video.webrtc-video::-webkit-media-controls { display: none !important; }
     .pc-screen-wrap.webrtc-active video.webrtc-video { display: block; }
     .pc-screen-wrap.webrtc-active img,
     .pc-screen-wrap.webrtc-active .pc-placeholder { display: none !important; }
   </style>
-  <script src="/static/webrtc_client.js?v=1"></script>
+  <script src="/static/webrtc_client.js?v=2"></script>
   <script src="/static/master.js?v=24"></script>
 </body>
 </html>

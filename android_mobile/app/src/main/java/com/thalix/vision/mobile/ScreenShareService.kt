@@ -8,8 +8,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
@@ -27,12 +29,14 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.net.wifi.WifiManager
 import androidx.core.content.ContextCompat
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Base64
 import android.util.DisplayMetrics
 import android.view.Display
@@ -90,6 +94,9 @@ class ScreenShareService : Service() {
     private var captureHandler: Handler? = null
     private var displayManager: DisplayManager? = null
     private var displayListener: DisplayManager.DisplayListener? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var screenReceiver: BroadcastReceiver? = null
 
     private var wsClient: OkHttpClient? = null
     private var webSocket: WebSocket? = null
@@ -351,7 +358,79 @@ class ScreenShareService : Service() {
         }
         displayManager?.registerDisplayListener(displayListener, captureHandler)
 
+        acquireLocks()
+        registerScreenReceiver()
         connectWebSocket()
+    }
+
+    private fun acquireLocks() {
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ThalixVision:ScreenShare").apply {
+                setReferenceCounted(false)
+                acquire(6 * 60 * 60 * 1000L)
+            }
+        } catch (_: Exception) {}
+        try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wm.createWifiLock(mode, "ThalixVision:Wifi").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun releaseLocks() {
+        try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}
+        wakeLock = null
+        try { if (wifiLock?.isHeld == true) wifiLock?.release() } catch (_: Exception) {}
+        wifiLock = null
+    }
+
+    private fun registerScreenReceiver() {
+        unregisterScreenReceiver()
+        val rx = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (!isRunning) return
+                val act = intent?.action ?: return
+                if (act == Intent.ACTION_SCREEN_ON || act == Intent.ACTION_USER_PRESENT) {
+                    captureHandler?.postDelayed({
+                        if (!isRunning) return@postDelayed
+                        if (webSocket == null) {
+                            connectWebSocket()
+                        }
+                        if (sfuPort > 0 && currentStatus == "accepted") {
+                            stopH264SfuStream()
+                            startH264SfuStream()
+                        }
+                    }, 450L)
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(rx, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(rx, filter)
+            }
+            screenReceiver = rx
+        } catch (_: Exception) {}
+    }
+
+    private fun unregisterScreenReceiver() {
+        try { screenReceiver?.let { unregisterReceiver(it) } } catch (_: Exception) {}
+        screenReceiver = null
     }
 
     private fun connectWebSocket() {
@@ -452,17 +531,32 @@ class ScreenShareService : Service() {
             captureHeight = encH
             captureDpi = dpi
 
-            val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, encW, encH).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, 2_500_000)
-                setInteger(MediaFormat.KEY_FRAME_RATE, 30)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    setInteger(MediaFormat.KEY_LATENCY, 0)
+            val baseFmt = { withProfile: Boolean ->
+                MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, encW, encH).apply {
+                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                    setInteger(MediaFormat.KEY_BIT_RATE, 2_000_000)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                    setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 200_000L)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        setInteger(MediaFormat.KEY_LATENCY, 0)
+                    }
+                    if (withProfile) {
+                        setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
+                        setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel31)
+                    }
                 }
             }
             val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            try {
+                codec.configure(baseFmt(true), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            } catch (_: Exception) {
+                codec.reset()
+                codec.configure(baseFmt(false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            }
             val surf = codec.createInputSurface()
             codec.start()
 
@@ -525,22 +619,52 @@ class ScreenShareService : Service() {
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     sfuWebSocket = null
-                    // Si el SFU no responde (p.ej. puerto 8081 bloqueado), volver a JPEG al instante
-                    captureHandler?.post { stopH264SfuStream() }
+                    // Si el SFU no responde (p.ej. Wi-Fi/reposo), volver a JPEG al instante y reintentar H.264
+                    captureHandler?.post {
+                        stopH264SfuStream()
+                        if (isRunning && sfuPort > 0 && currentStatus == "accepted") {
+                            captureHandler?.postDelayed({
+                                if (isRunning && !h264Active && sfuPort > 0 && currentStatus == "accepted") {
+                                    startH264SfuStream()
+                                }
+                            }, 3000L)
+                        }
+                    }
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     sfuWebSocket = null
                     if (isRunning && h264Active) {
-                        captureHandler?.post { stopH264SfuStream() }
+                        captureHandler?.post {
+                            stopH264SfuStream()
+                            if (isRunning && sfuPort > 0 && currentStatus == "accepted") {
+                                captureHandler?.postDelayed({
+                                    if (isRunning && !h264Active && sfuPort > 0 && currentStatus == "accepted") {
+                                        startH264SfuStream()
+                                    }
+                                }, 3000L)
+                            }
+                        }
                     }
                 }
             })
 
             encoderThread = Thread {
                 val info = MediaCodec.BufferInfo()
+                var lastKfReq = System.currentTimeMillis()
+                var lastHb = System.currentTimeMillis()
                 try {
                     while (h264Active && isRunning) {
+                        val nowLoop = System.currentTimeMillis()
+                        if (nowLoop - lastKfReq >= 2500L) {
+                            lastKfReq = nowLoop
+                            val b = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }
+                            try { codec.setParameters(b) } catch (_: Exception) {}
+                        }
+                        if (nowLoop - lastHb >= 4000L) {
+                            lastHb = nowLoop
+                            try { webSocket?.send(JSONObject().apply { put("type", "heartbeat") }.toString()) } catch (_: Exception) {}
+                        }
                         val idx = codec.dequeueOutputBuffer(info, 25_000L)
                         if (idx >= 0) {
                             val outBuf: ByteBuffer? = codec.getOutputBuffer(idx)
@@ -699,6 +823,8 @@ class ScreenShareService : Service() {
 
     private fun stopSharing() {
         isRunning = false
+        unregisterScreenReceiver()
+        releaseLocks()
         stopAudioCapture()
         stopH264SfuStream()
         try {

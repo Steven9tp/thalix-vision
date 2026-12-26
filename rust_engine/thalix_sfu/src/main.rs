@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use audiopus::coder::Encoder as OpusEncoder;
 use audiopus::{Application, Channels, SampleRate};
@@ -192,31 +192,48 @@ async fn subscribe_handler(
     };
 
     let peer = Arc::new(peer);
-    if peer
+    let Ok(video_sender) = peer
         .add_track(Arc::clone(&publisher.video_track) as Arc<dyn TrackLocal + Send + Sync>)
         .await
-        .is_err()
-    {
+    else {
         let _ = peer.close().await;
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "detail": "Failed to add video track" })),
         )
             .into_response();
-    }
+    };
 
-    if peer
+    let Ok(audio_sender) = peer
         .add_track(Arc::clone(&publisher.audio_track) as Arc<dyn TrackLocal + Send + Sync>)
         .await
-        .is_err()
-    {
+    else {
         let _ = peer.close().await;
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "detail": "Failed to add audio track" })),
         )
             .into_response();
-    }
+    };
+
+    // Drain video RTCP (PLI/FIR) so packet loss on Wi-Fi triggers immediate keyframe recovery
+    let pub_for_rtcp = Arc::clone(&publisher);
+    tokio::spawn(async move {
+        let mut last_pli = Instant::now() - Duration::from_secs(5);
+        let mut rtcp_buf = vec![0u8; 1500];
+        while let Ok((pkts, _)) = video_sender.read(&mut rtcp_buf).await {
+            if !pkts.is_empty() && last_pli.elapsed() >= Duration::from_millis(350) {
+                last_pli = Instant::now();
+                let _ = pub_for_rtcp.cmd_tx.send(r#"{"type":"keyframe"}"#.to_string());
+            }
+        }
+    });
+
+    // Drain audio RTCP so the sender buffer never backs up
+    tokio::spawn(async move {
+        let mut rtcp_buf = vec![0u8; 1500];
+        while audio_sender.read(&mut rtcp_buf).await.is_ok() {}
+    });
 
     let peer_cleanup = Arc::clone(&peer);
     peer.on_ice_connection_state_change(Box::new(move |st: RTCIceConnectionState| {
@@ -367,6 +384,7 @@ async fn handle_ingest_ws(socket: WebSocket, pc_id: String, state: Arc<AppState>
     let mut opus_encoder = OpusEncoder::new(SampleRate::Hz48000, Channels::Mono, Application::LowDelay).ok();
     let mut opus_out = vec![0u8; 4000];
     let mut pcm_buf: Vec<i16> = Vec::with_capacity(960);
+    let mut last_video_ts: Option<u32> = None;
 
     while let Some(Ok(msg)) = ws_rx.next().await {
         match msg {
@@ -375,8 +393,14 @@ async fn handle_ingest_ws(socket: WebSocket, pc_id: String, state: Arc<AppState>
                     continue;
                 }
                 let kind = data[0];
+                let ts_ms = u32::from_be_bytes([data[1], data[2], data[3], data[4]]);
                 let payload = &data[5..];
                 if kind == 0x01 {
+                    let dur_ms = last_video_ts
+                        .map(|prev| ts_ms.saturating_sub(prev))
+                        .unwrap_or(33)
+                        .clamp(10, 500) as u64;
+                    last_video_ts = Some(ts_ms);
                     let frame_bytes = Bytes::copy_from_slice(payload);
                     if contains_idr_nal(payload) {
                         *publisher.last_keyframe.lock().await = Some(frame_bytes.clone());
@@ -384,7 +408,7 @@ async fn handle_ingest_ws(socket: WebSocket, pc_id: String, state: Arc<AppState>
                     let _ = video_track
                         .write_sample(&Sample {
                             data: frame_bytes,
-                            duration: Duration::from_millis(33),
+                            duration: Duration::from_millis(dur_ms),
                             ..Default::default()
                         })
                         .await;

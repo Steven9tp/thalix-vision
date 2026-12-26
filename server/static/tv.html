@@ -134,6 +134,9 @@
       background: #000000;
       display: none;
     }
+    .tv-tile video.webrtc-video::-webkit-media-controls {
+      display: none !important;
+    }
     .tv-tile.webrtc-active video.webrtc-video {
       display: block;
     }
@@ -537,7 +540,7 @@
     </button>
   </aside>
 
-  <script src="/static/webrtc_client.js?v=1"></script>
+  <script src="/static/webrtc_client.js?v=2"></script>
   <script src="/static/tv.js?v=20"></script>
 </body>
 </html>

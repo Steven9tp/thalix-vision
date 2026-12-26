@@ -108,6 +108,11 @@ class MainActivity : AppCompatActivity() {
 
         webView = WebView(this).apply {
             setBackgroundColor(Color.parseColor("#e4e4e7"))
+            webChromeClient = object : android.webkit.WebChromeClient() {
+                override fun getDefaultVideoPoster(): android.graphics.Bitmap {
+                    return android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
+                }
+            }
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
