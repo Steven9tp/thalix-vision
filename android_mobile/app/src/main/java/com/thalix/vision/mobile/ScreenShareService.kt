@@ -229,11 +229,11 @@ class ScreenShareService : Service() {
             srcH = max(1, dm.heightPixels)
             dpi = dm.densityDpi
         }
-        // En horizontal aprovechamos hasta 960px de ancho para llenar 16:9 en TV; en vertical 960px de alto.
+        // Multiplos de 16 para compatibilidad exacta entre MediaCodec H.264 e ImageReader
         val maxSide = 960f
         val scale = minOf(1.0f, maxSide / max(srcW, srcH).toFloat())
-        val w = max(2, (srcW * scale).roundToInt() and 0xFFFE)
-        val h = max(2, (srcH * scale).roundToInt() and 0xFFFE)
+        val w = max(320, (srcW * scale).roundToInt() and 0xFFF0)
+        val h = max(180, (srcH * scale).roundToInt() and 0xFFF0)
         return Triple(w, h, dpi)
     }
 
@@ -335,18 +335,6 @@ class ScreenShareService : Service() {
             }
         }, captureHandler)
 
-        imageReader = createImageReaderForSize(captureWidth, captureHeight)
-        virtualDisplay = mediaProjection?.createVirtualDisplay(
-            "ThalixVisionMobile",
-            captureWidth,
-            captureHeight,
-            captureDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imageReader!!.surface,
-            null,
-            captureHandler
-        )
-
         displayManager = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
         displayListener = object : DisplayManager.DisplayListener {
             override fun onDisplayAdded(displayId: Int) {}
@@ -362,6 +350,30 @@ class ScreenShareService : Service() {
         acquireLocks()
         registerScreenReceiver()
         connectWebSocket()
+    }
+
+    private fun startJpegFallback() {
+        if (!isRunning) return
+        val mp = mediaProjection ?: return
+        val (w, h, dpi) = computeCaptureSize()
+        captureWidth = w
+        captureHeight = h
+        captureDpi = dpi
+        if (imageReader == null) {
+            imageReader = createImageReaderForSize(w, h)
+        }
+        val surf = imageReader!!.surface
+        if (virtualDisplay == null) {
+            virtualDisplay = mp.createVirtualDisplay(
+                "ThalixVisionMobile",
+                w, h, dpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                surf, null, captureHandler
+            )
+        } else {
+            try { virtualDisplay?.resize(w, h, dpi) } catch (_: Exception) {}
+            try { virtualDisplay?.setSurface(surf) } catch (_: Exception) {}
+        }
     }
 
     private fun acquireLocks() {
@@ -491,6 +503,8 @@ class ScreenShareService : Service() {
                                 sfuPort = sp
                                 sfuToken = stoken
                                 captureHandler?.post { startH264SfuStream() }
+                            } else {
+                                captureHandler?.post { startJpegFallback() }
                             }
                         } else {
                             captureHandler?.post { stopH264SfuStream() }
@@ -533,68 +547,64 @@ class ScreenShareService : Service() {
     private fun startH264SfuStream() {
         if (!isRunning || sfuPort <= 0 || h264Active) return
         val mp = mediaProjection ?: return
-        val client = wsClient ?: return
         try {
-            val (rawW, rawH, dpi) = computeCaptureSize()
-            val encW = max(320, (rawW and 0xFFF0))
-            val encH = max(180, (rawH and 0xFFF0))
+            val (encW, encH, dpi) = computeCaptureSize()
             captureWidth = encW
             captureHeight = encH
             captureDpi = dpi
 
-            val baseFmt = { withProfile: Boolean ->
-                MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, encW, encH).apply {
-                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                    setInteger(MediaFormat.KEY_BIT_RATE, 2_000_000)
-                    setInteger(MediaFormat.KEY_FRAME_RATE, 30)
-                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                    setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 200_000L)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
-                    }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        setInteger(MediaFormat.KEY_LATENCY, 0)
-                    }
-                    if (withProfile) {
-                        setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
-                        setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel31)
-                    }
+            // Clean scrcpy-compatible MediaFormat (no KEY_LATENCY=0 or forced KEY_LEVEL that stall HW encoders)
+            val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, encW, encH).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, 2_000_000)
+                setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
                 }
             }
             val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            try {
-                codec.configure(baseFmt(true), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            } catch (_: Exception) {
-                codec.reset()
-                codec.configure(baseFmt(false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            }
+            codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             val surf = codec.createInputSurface()
             codec.start()
 
-            // Switch VirtualDisplay directly to MediaCodec hardware surface (zero Bitmap/JPEG overhead)
-            try { virtualDisplay?.setSurface(surf) } catch (_: Exception) {
-                try { virtualDisplay?.release() } catch (_: Exception) {}
+            // Create VirtualDisplay ONCE directly onto MediaCodec's hardware surface
+            if (virtualDisplay == null) {
                 virtualDisplay = mp.createVirtualDisplay(
                     "ThalixVisionMobile",
                     encW, encH, dpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                     surf, null, captureHandler
                 )
+            } else {
+                try { virtualDisplay?.resize(encW, encH, dpi) } catch (_: Exception) {}
+                try { virtualDisplay?.setSurface(surf) } catch (_: Exception) {}
             }
-            try { virtualDisplay?.resize(encW, encH, dpi) } catch (_: Exception) {}
 
             videoEncoder = codec
             encoderSurface = surf
             cachedSpsPps = null
             streamStartMs = System.currentTimeMillis()
+            lastEncodedFrameAt = 0L
             h264Active = true
 
             connectSfuWebSocket()
+
+            // 3.5s zero-frame safety watchdog: if HW MediaCodec outputs 0 frames, auto-fallback to JPEG!
+            val startMark = streamStartMs
+            captureHandler?.postDelayed({
+                if (isRunning && h264Active && streamStartMs == startMark && lastEncodedFrameAt == 0L) {
+                    stopH264SfuStream()
+                    startJpegFallback()
+                }
+            }, 3500L)
 
             encoderThread = Thread {
                 val info = MediaCodec.BufferInfo()
                 var lastKfReq = System.currentTimeMillis()
                 var lastHb = System.currentTimeMillis()
+                var announcedReady = false
                 try {
                     while (h264Active && isRunning) {
                         val nowLoop = System.currentTimeMillis()
@@ -658,6 +668,17 @@ class ScreenShareService : Service() {
                                     if (ws != null && ws.queueSize() < 400_000L) {
                                         ws.send(pkt.toByteString(0, pkt.size))
                                         lastEncodedFrameAt = System.currentTimeMillis()
+                                        if (!announcedReady) {
+                                            announcedReady = true
+                                            try {
+                                                webSocket?.send(
+                                                    JSONObject().apply {
+                                                        put("type", "webrtc_ready")
+                                                        put("ready", true)
+                                                    }.toString()
+                                                )
+                                            } catch (_: Exception) {}
+                                        }
                                     }
                                 }
                             }
@@ -665,6 +686,12 @@ class ScreenShareService : Service() {
                         }
                     }
                 } catch (_: Exception) {
+                    if (isRunning && h264Active) {
+                        captureHandler?.post {
+                            stopH264SfuStream()
+                            startJpegFallback()
+                        }
+                    }
                 }
             }.apply {
                 isDaemon = true
@@ -672,6 +699,7 @@ class ScreenShareService : Service() {
             }
         } catch (_: Exception) {
             stopH264SfuStream()
+            startJpegFallback()
         }
     }
 

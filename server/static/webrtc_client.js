@@ -187,7 +187,7 @@
               latest.stallCount = 0;
             } else {
               latest.stallCount += 1;
-              if (latest.stallCount >= 3) {
+              if (latest.stallCount >= 5) {
                 scheduleRetry(pcId, 600);
               }
             }

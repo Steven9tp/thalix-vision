@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,6 +23,7 @@ use webrtc::api::interceptor_registry::register_default_interceptors;
 use webrtc::api::media_engine::{MediaEngine, MIME_TYPE_H264, MIME_TYPE_OPUS};
 use webrtc::api::setting_engine::SettingEngine;
 use webrtc::api::{APIBuilder, API};
+use webrtc::ice::network_type::NetworkType;
 use webrtc::ice::udp_mux::{UDPMuxDefault, UDPMuxParams};
 use webrtc::ice::udp_network::UDPNetwork;
 use webrtc::ice_transport::ice_connection_state::RTCIceConnectionState;
@@ -48,6 +49,9 @@ struct Channel {
     audio_track: Arc<TrackLocalStaticSample>,
     active: AtomicBool,
     session_id: AtomicU64,
+    video_frames: AtomicU64,
+    video_bytes: AtomicU64,
+    audio_frames: AtomicU64,
     cmd_tx: Mutex<Option<mpsc::UnboundedSender<WsOut>>>,
     last_keyframe: Mutex<Option<Bytes>>,
 }
@@ -75,6 +79,9 @@ impl Channel {
             audio_track,
             active: AtomicBool::new(false),
             session_id: AtomicU64::new(0),
+            video_frames: AtomicU64::new(0),
+            video_bytes: AtomicU64::new(0),
+            audio_frames: AtomicU64::new(0),
             cmd_tx: Mutex::new(None),
             last_keyframe: Mutex::new(None),
         }
@@ -178,9 +185,23 @@ fn contains_idr_nal(data: &[u8]) -> bool {
 
 async fn health_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let pubs = state.active_publishers().await;
+    let map = state.channels.read().await;
+    let mut stats = serde_json::Map::new();
+    for (k, ch) in map.iter() {
+        stats.insert(
+            k.clone(),
+            serde_json::json!({
+                "active": ch.active.load(Ordering::Acquire),
+                "video_frames": ch.video_frames.load(Ordering::Relaxed),
+                "video_bytes": ch.video_bytes.load(Ordering::Relaxed),
+                "audio_frames": ch.audio_frames.load(Ordering::Relaxed),
+            }),
+        );
+    }
     Json(serde_json::json!({
         "ok": true,
         "publishers": pubs,
+        "stats": stats,
     }))
 }
 
@@ -416,7 +437,8 @@ async fn handle_ingest_ws(socket: WebSocket, pc_id: String, state: Arc<AppState>
     {
         *channel.cmd_tx.lock().await = Some(cmd_tx.clone());
     }
-    channel.active.store(true, Ordering::Release);
+    // Wait until the first real H.264 frame arrives before marking channel active in /publishers
+    channel.active.store(false, Ordering::Release);
 
     // Sync audio state & request immediate keyframe for any already-subscribed TVs/Admins
     let audio_on = state.audio_pc_id.read().await.as_deref() == Some(pc_id.as_str());
@@ -454,6 +476,11 @@ async fn handle_ingest_ws(socket: WebSocket, pc_id: String, state: Arc<AppState>
                 let ts_ms = u32::from_be_bytes([data[1], data[2], data[3], data[4]]);
                 let payload = &data[5..];
                 if kind == 0x01 {
+                    if !channel.active.load(Ordering::Relaxed) {
+                        channel.active.store(true, Ordering::Release);
+                    }
+                    channel.video_frames.fetch_add(1, Ordering::Relaxed);
+                    channel.video_bytes.fetch_add(payload.len() as u64, Ordering::Relaxed);
                     let dur_ms = last_video_ts
                         .map(|prev| ts_ms.saturating_sub(prev))
                         .unwrap_or(33)
@@ -484,6 +511,7 @@ async fn handle_ingest_ws(socket: WebSocket, pc_id: String, state: Arc<AppState>
                         }
                         for frame in pcm_buf.chunks_exact(960) {
                             if let Ok(len) = enc.encode(frame, &mut opus_out) {
+                                channel.audio_frames.fetch_add(1, Ordering::Relaxed);
                                 let _ = channel
                                     .audio_track
                                     .write_sample(&Sample {
@@ -552,6 +580,12 @@ async fn main() {
         .expect("Failed to register interceptors");
 
     let mut setting_engine = SettingEngine::default();
+    setting_engine.set_network_types(vec![NetworkType::Udp4]);
+    setting_engine.set_include_loopback_candidate(true);
+    setting_engine.set_ip_filter(Box::new(|ip: IpAddr| match ip {
+        IpAddr::V4(v4) => !v4.is_link_local() && !v4.is_unspecified(),
+        IpAddr::V6(_) => false,
+    }));
     let udp_socket = UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], udp_port)))
         .await
         .expect("Failed to bind SFU UDP mux socket");
