@@ -856,6 +856,8 @@
     listEl.querySelectorAll("[data-p-rej]").forEach((b) => b.addEventListener("click", () => handlePcAction(b.dataset.pRej, "reject", b)));
   }
 
+  let lastMobScreensKey = "";
+
   function renderScreens() {
     const el = document.getElementById("mob-screens-list");
     const onlyOn = Boolean(tvConfig.only_online);
@@ -872,17 +874,64 @@
       ? window.ThalixBoards.orderScreens(boards, filteredPcs, tvConfig)
       : filteredPcs.map((p) => ({ id: p.pc_id, kind: "pc", pc: p, name: p.name }));
     if (orderedItems.length === 0) {
+      lastMobScreensKey = "";
       el.innerHTML = `<div class="mob-card" style="grid-column:1/-1;text-align:center;color:var(--muted);">${onlyOn ? "Ninguna pantalla activa" : "Sin equipos aceptados"}</div>`;
+      if (window.ThalixWebRTC) window.ThalixWebRTC.sync([]);
       return;
     }
     const overrides = tvConfig.tv_overrides || {};
+    const nextKey = orderedItems.map((it) => `${it.kind}:${it.id}`).join("|");
+
+    if (nextKey === lastMobScreensKey && el.children.length === orderedItems.length) {
+      // Actualizar en sitio SIN destruir nodos <video>
+      const rtcIds = [];
+      orderedItems.forEach((item) => {
+        const card = el.querySelector(`.mob-screen-card[data-screen-id="${CSS.escape(item.id)}"]`);
+        if (!card) return;
+        if (item.kind === "company") {
+          const b = item.board;
+          const body = card.querySelector(".mob-cb-body");
+          if (body && window.ThalixBoards) body.innerHTML = window.ThalixBoards.renderBoardHtml(b, true);
+          const isFija = tvConfig.mode === "focus" && tvConfig.focused_pc_id === b.screen_id && Boolean(tvConfig.focus_pinned);
+          const btn = card.querySelector("[data-cb-pin]");
+          if (btn) {
+            btn.className = `mob-filter-pill ${isFija ? "active" : ""}`;
+            btn.textContent = isFija ? "Fijada TV" : "Fijar TV";
+          }
+          return;
+        }
+        const p = item.pc;
+        const globalPinned = tvConfig.mode === "focus" && tvConfig.focused_pc_id === p.pc_id && Boolean(tvConfig.focus_pinned);
+        const anyTvPinned = Object.values(overrides).some((ov) => ov && ov.mode === "focus" && ov.focused_pc_id === p.pc_id && Boolean(ov.focus_pinned));
+        const isFija = globalPinned || anyTvPinned;
+        const badge = card.querySelector(".mob-screen-badge");
+        if (badge) badge.textContent = isFija ? "Fija TV" : (p.online ? "En vivo" : "Sin servicio");
+        const nameEl = card.querySelector(".mob-screen-name");
+        if (nameEl) nameEl.textContent = p.name;
+        const pnlEl = card.querySelector(".mob-screen-pnl");
+        if (pnlEl) pnlEl.innerHTML = renderMobPnlMarkup(p.pnl, true);
+        const vid = card.querySelector("video[data-webrtc-id]");
+        if (vid && window.ThalixWebRTC) {
+          if (p.online && p.webrtc_ready) {
+            rtcIds.push(p.pc_id);
+            window.ThalixWebRTC.attach(p.pc_id, vid, false, Number(p.sfu_session || 0));
+          } else if (window.ThalixWebRTC.hasPeer(p.pc_id)) {
+            window.ThalixWebRTC.detach(p.pc_id);
+          }
+        }
+      });
+      if (window.ThalixWebRTC) window.ThalixWebRTC.sync(rtcIds);
+      return;
+    }
+
+    lastMobScreensKey = nextKey;
     el.innerHTML = orderedItems.map((item) => {
       if (item.kind === "company") {
         const b = item.board;
         const isFija = tvConfig.mode === "focus" && tvConfig.focused_pc_id === b.screen_id && Boolean(tvConfig.focus_pinned);
         return `
-        <div class="mob-screen-card" style="grid-column:1/-1;background:#ffffff;border:1px solid var(--border);border-radius:16px;overflow:hidden;">
-          <div style="max-height:240px;overflow:hidden;">${window.ThalixBoards.renderBoardHtml(b, true)}</div>
+        <div class="mob-screen-card" data-screen-id="${escapeHtml(b.screen_id)}" style="grid-column:1/-1;background:#ffffff;border:1px solid var(--border);border-radius:16px;overflow:hidden;">
+          <div class="mob-cb-body" style="max-height:240px;overflow:hidden;">${window.ThalixBoards.renderBoardHtml(b, true)}</div>
           <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-top:1px solid #f4f4f5;">
             <span style="font-size:0.78rem;font-weight:800;">${escapeHtml(b.name)}</span>
             <button type="button" class="mob-filter-pill ${isFija ? "active" : ""}" data-cb-pin="${escapeHtml(b.screen_id)}">${isFija ? "Fijada TV" : "Fijar TV"}</button>
@@ -895,7 +944,7 @@
       const isFija = globalPinned || anyTvPinned;
       const badgeTxt = isFija ? "Fija TV" : (p.online ? "En vivo" : "Sin servicio");
       return `
-      <div class="mob-screen-card">
+      <div class="mob-screen-card" data-screen-id="${escapeHtml(p.pc_id)}">
         <div class="mob-screen-thumb" data-open-detail="${escapeHtml(p.pc_id)}">
           <img data-id="${escapeHtml(p.pc_id)}" src="${p.online && p.frame ? `data:image/${p.frame_format === "webp" ? "webp" : "jpeg"};base64,${p.frame}` : ""}" style="${p.online && p.frame ? "" : "display:none"}" />
           <video class="webrtc-video" data-webrtc-id="${escapeHtml(p.pc_id)}" autoplay playsinline muted></video>
@@ -903,7 +952,7 @@
         </div>
         <div class="mob-screen-name">${escapeHtml(p.name)}</div>
         <div class="mob-screen-foot">
-          <div>${renderMobPnlMarkup(p.pnl, true)}</div>
+          <div class="mob-screen-pnl">${renderMobPnlMarkup(p.pnl, true)}</div>
           <button class="mob-mini-circle" data-open-detail="${escapeHtml(p.pc_id)}" title="Ver detalle">›</button>
         </div>
       </div>`;
@@ -929,7 +978,7 @@
         const pcObj = pid && pcs.get(pid);
         if (pcObj && pcObj.online && pcObj.webrtc_ready) {
           rtcIds.push(pid);
-          window.ThalixWebRTC.attach(pid, v, false);
+          window.ThalixWebRTC.attach(pid, v, false, Number(pcObj.sfu_session || 0));
         }
       });
       window.ThalixWebRTC.sync(rtcIds);

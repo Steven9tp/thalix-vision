@@ -462,8 +462,8 @@ _save_json(TV_CONFIG_FILE, tv_config)
 
 def _default_pnl_companies() -> list[dict[str, str]]:
     return [
-        {"id": "agencia", "name": "Agencia Textil", "api_url": "http://{ip}:7878/api/metrics/agencia", "api_key": ""},
-        {"id": "backster", "name": "BACKSTER", "api_url": "http://{ip}:7878/api/metrics/backster", "api_key": ""},
+        {"id": "agencia", "name": "Agencia Textil", "api_url": "http://{ip}:7878/api/metrics/agencia", "stock_api_url": "", "api_key": ""},
+        {"id": "backster", "name": "BACKSTER", "api_url": "http://{ip}:7878/api/metrics/backster", "stock_api_url": "", "api_key": ""},
     ]
 
 
@@ -483,6 +483,7 @@ def _normalize_pnl_config(raw: Any) -> dict[str, Any]:
                 "id": cid,
                 "name": name,
                 "api_url": str(c.get("api_url") or "").strip()[:400],
+                "stock_api_url": str(c.get("stock_api_url") or "").strip()[:400],
                 "api_key": str(c.get("api_key") or "").strip()[:250],
             })
     if not companies:
@@ -492,8 +493,8 @@ def _normalize_pnl_config(raw: Any) -> dict[str, Any]:
         legacy_key = str(raw.get("api_key") or "").strip()[:250]
         if c1_name or c2_name or legacy_url:
             companies = [
-                {"id": "comp-1", "name": c1_name or "Empresa 1", "api_url": legacy_url, "api_key": legacy_key},
-                {"id": "comp-2", "name": c2_name or "Empresa 2", "api_url": "", "api_key": ""},
+                {"id": "comp-1", "name": c1_name or "Empresa 1", "api_url": legacy_url, "stock_api_url": "", "api_key": legacy_key},
+                {"id": "comp-2", "name": c2_name or "Empresa 2", "api_url": "", "stock_api_url": "", "api_key": ""},
             ]
         else:
             companies = _default_pnl_companies()
@@ -1130,9 +1131,7 @@ async def _refresh_external_pnl_once(force_broadcast: bool = False) -> bool:
             pnl_last_fingerprints[pc.pc_id] = fp
             await broadcast_to_tvs({"type": "pc_status", "pc": pc_dict})
             await broadcast_to_masters({"type": "pc_status", "pc": pc_dict})
-    boards_payload = {"type": "company_boards", "company_boards": _build_company_boards()}
-    await broadcast_to_tvs(boards_payload)
-    await broadcast_to_masters(boards_payload)
+    await _refresh_company_stock_once(force_broadcast=force_broadcast)
     return not bool(pnl_company_errors)
 
 
@@ -1145,14 +1144,42 @@ async def _pnl_poll_loop() -> None:
         )
         if has_any:
             await _refresh_external_pnl_once(force_broadcast=False)
+        else:
+            await _refresh_company_stock_once(force_broadcast=False)
         await asyncio.sleep(interval)
+
+
+sfu_watch_task: asyncio.Task[None] | None = None
+
+
+async def _sfu_watch_loop() -> None:
+    while True:
+        try:
+            if _get_sfu_port() > 0:
+                sessions = await asyncio.to_thread(_sfu_publishers_sync, True)
+                for pc in list(pcs.values()):
+                    if pc.status != "accepted" or not pc.online:
+                        continue
+                    cur_sess = int(sessions.get(pc.pc_id.lower(), 0))
+                    if cur_sess != pc.last_sfu_session:
+                        pc.last_sfu_session = cur_sess
+                        pc.webrtc_announced = cur_sess > 0
+                        pub_dict = pc.to_public_dict(include_frame=False)
+                        payload = {"type": "pc_status", "pc": pub_dict}
+                        await broadcast_to_tvs(payload)
+                        await broadcast_to_masters(payload)
+        except Exception:
+            pass
+        await asyncio.sleep(1.2)
 
 
 @app.on_event("startup")
 async def _start_pnl_poller() -> None:
-    global pnl_poll_task
+    global pnl_poll_task, sfu_watch_task
     if pnl_poll_task is None or pnl_poll_task.done():
         pnl_poll_task = asyncio.create_task(_pnl_poll_loop())
+    if sfu_watch_task is None or sfu_watch_task.done():
+        sfu_watch_task = asyncio.create_task(_sfu_watch_loop())
 
 
 def _build_pc_pnl(pc: "PCState") -> dict[str, Any]:
@@ -1244,85 +1271,319 @@ def _build_pc_pnl(pc: "PCState") -> dict[str, Any]:
     }
 
 
-company_prev_ranks: dict[str, dict[str, int]] = {}
+STOCK_CACHE_FILE = DATA_DIR / "stock_cache.json"
+stock_company_cache: dict[str, dict[str, Any]] = {}
+stock_working_base: str = ""
+stock_shared_state: dict[str, Any] = {}
+stock_shared_ts: float = 0.0
+last_company_boards_fp: str = ""
+
+
+def _load_stock_disk_cache() -> dict[str, dict[str, Any]]:
+    raw = _load_json(STOCK_CACHE_FILE, {})
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for cid, entry in raw.items():
+        if isinstance(entry, dict) and isinstance(entry.get("products"), list):
+            out[str(cid)] = {
+                "products": list(entry.get("products") or []),
+                "source": "cached",
+                "api_url": str(entry.get("api_url") or ""),
+                "updated_at": float(entry.get("updated_at") or 0.0),
+                "error": "",
+            }
+    return out
+
+
+stock_company_cache = _load_stock_disk_cache()
+
+
+def _save_stock_cache() -> None:
+    try:
+        _save_json(STOCK_CACHE_FILE, stock_company_cache)
+    except Exception:
+        pass
+
+
+def _classify_stock_company(prod: dict[str, Any], shared_state: dict[str, Any]) -> str:
+    explicit = str(prod.get("company") or prod.get("empresa") or "").strip().lower()
+    if explicit:
+        if "backster" in explicit or explicit.startswith("bk"):
+            return "backster"
+        if "agencia" in explicit or explicit.startswith("atx"):
+            return "agencia"
+    pid = str(prod.get("id") or "").strip()
+    pid_u = pid.upper()
+    bc = str(prod.get("barcode") or "").strip()
+    if pid_u.startswith("BK-") or bc.startswith("786201"):
+        return "backster"
+    if pid_u.startswith("ATX-") or bc.startswith("786101"):
+        return "agencia"
+    if isinstance(shared_state, dict):
+        vmap = shared_state.get("product_variants")
+        if isinstance(vmap, dict) and isinstance(vmap.get(pid), dict):
+            vc = str(vmap[pid].get("company") or "").strip().lower()
+            if vc:
+                return "backster" if "backster" in vc else "agencia"
+        pmap = shared_state.get("prod_company_map")
+        if isinstance(pmap, dict):
+            prods_m = pmap.get("products")
+            if isinstance(prods_m, dict) and pid in prods_m:
+                pc_v = str(prods_m[pid] or "").strip().lower()
+                if pc_v:
+                    return "backster" if "backster" in pc_v else "agencia"
+            cats_m = pmap.get("categories")
+            cat = str(prod.get("category") or "Otros Insumos")
+            if isinstance(cats_m, dict) and cat in cats_m:
+                cc_v = str(cats_m[cat] or "").strip().lower()
+                if cc_v:
+                    return "backster" if "backster" in cc_v else "agencia"
+    return "agencia"
+
+
+def _normalize_stock_product(raw: dict[str, Any], base_origin: str = "") -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    name = str(raw.get("name") or raw.get("nombre") or raw.get("producto") or "").strip()
+    pid = str(raw.get("id") or raw.get("code") or raw.get("codigo") or raw.get("sku") or "").strip()
+    if not name and not pid:
+        return None
+    if not name:
+        name = pid
+    if not pid:
+        pid = name[:14]
+    category = str(raw.get("category") or raw.get("categoria") or "General").strip() or "General"
+    barcode = str(raw.get("barcode") or raw.get("codigo_barra") or "").strip()
+    try:
+        stock_val = max(0, int(round(float(raw.get("stock") if raw.get("stock") is not None else (raw.get("cantidad") or 0)))))
+    except Exception:
+        stock_val = 0
+    if stock_val <= 0:
+        status, status_label = "out", "Agotado"
+    elif stock_val <= 5:
+        status, status_label = "low", "Bajo"
+    else:
+        status, status_label = "ok", "En stock"
+    words = [w for w in re.split(r"\s+", name) if w]
+    initial = (words[0][0] + (words[1][0] if len(words) > 1 else (words[0][1] if len(words[0]) > 1 else ""))).upper() if words else "PR"
+    img_raw = str(raw.get("image_url") or raw.get("imagen") or "").strip()
+    img_out = ""
+    if img_raw.startswith(("http://", "https://")):
+        img_out = f"/api/stock/image?src={urllib.parse.quote(img_raw, safe='')}"
+    elif img_raw.startswith("/") and base_origin:
+        img_out = f"/api/stock/image?src={urllib.parse.quote(base_origin.rstrip('/') + img_raw, safe='')}"
+    return {
+        "id": pid[:40],
+        "barcode": barcode[:32],
+        "name": name[:80],
+        "category": category[:40],
+        "stock": stock_val,
+        "status": status,
+        "status_label": status_label,
+        "initial": initial[:2],
+        "image_url": img_out,
+    }
+
+
+def _extract_products_list(payload: Any) -> list[dict[str, Any]]:
+    if isinstance(payload, list):
+        return [x for x in payload if isinstance(x, dict)]
+    if isinstance(payload, dict):
+        for k in ("products", "productos", "items", "data"):
+            val = payload.get(k)
+            if isinstance(val, list):
+                return [x for x in val if isinstance(x, dict)]
+    return []
+
+
+def _origin_of_url(url: str) -> str:
+    try:
+        p = urllib.parse.urlparse(url)
+        if p.scheme in ("http", "https") and p.netloc:
+            return f"{p.scheme}://{p.netloc}"
+    except Exception:
+        pass
+    return ""
+
+
+def _candidate_unified_stock_bases(comps: list[dict[str, Any]]) -> list[str]:
+    bases: list[str] = []
+    def _add(b: str) -> None:
+        b = b.strip().rstrip("/")
+        if b and b.startswith(("http://", "https://")) and b not in bases:
+            bases.append(b)
+    if stock_working_base:
+        _add(stock_working_base)
+    for c in comps:
+        for field_name in ("stock_api_url", "api_url"):
+            u = str(c.get(field_name) or "").strip()
+            if u and "{ip}" not in u:
+                orig = _origin_of_url(u)
+                if orig:
+                    _add(orig)
+    _add("http://127.0.0.1:7878")
+    for ip in get_lan_ips():
+        _add(f"http://{ip}:7878")
+    added_pcs = 0
+    for pc in list(pcs.values()):
+        if pc.status == "accepted" and pc.online and pc.ip and added_pcs < 6:
+            _add(f"http://{pc.ip}:7878")
+            added_pcs += 1
+    return bases
+
+
+def _boards_fingerprint(boards: list[dict[str, Any]]) -> str:
+    stripped = [{k: v for k, v in b.items() if k != "updated_at"} for b in boards]
+    return json.dumps(stripped, sort_keys=True, separators=(",", ":"))
+
+
+async def _refresh_company_stock_once(force_broadcast: bool = False) -> bool:
+    global stock_working_base, stock_shared_state, stock_shared_ts, last_company_boards_fp
+    comps_cfg = pnl_api_config.get("companies") or _default_pnl_companies()
+    any_ok = False
+
+    # Separar empresas con stock_api_url dedicada vs gateway unificado (/api/productos)
+    unified_comps: list[dict[str, Any]] = []
+    dedicated_comps: list[dict[str, Any]] = []
+    for c in comps_cfg:
+        s_url = str(c.get("stock_api_url") or "").strip()
+        if s_url and not s_url.rstrip("/").endswith("/api/productos"):
+            dedicated_comps.append(c)
+        else:
+            unified_comps.append(c)
+
+    # 1) Gateway unificado (/api/productos) — 1 solo GET por ciclo y división exacta por empresa
+    if unified_comps:
+        bases = _candidate_unified_stock_bases(unified_comps)
+        raw_prods: list[dict[str, Any]] | None = None
+        used_base = ""
+        api_key = str(unified_comps[0].get("api_key") or "")
+        for base in bases:
+            target_url = f"{base}/api/productos"
+            try:
+                raw_json = await asyncio.to_thread(_fetch_external_pnl_sync, target_url, api_key, 1.5)
+                raw_prods = _extract_products_list(raw_json)
+                used_base = base
+                stock_working_base = base
+                break
+            except Exception:
+                continue
+
+        if raw_prods is not None:
+            any_ok = True
+            now_mono = time.monotonic()
+            if (now_mono - stock_shared_ts) >= 15.0 or not stock_shared_state:
+                try:
+                    sh = await asyncio.to_thread(_fetch_external_pnl_sync, f"{used_base}/api/state/shared", api_key, 1.2)
+                    if isinstance(sh, dict):
+                        stock_shared_state = sh
+                        stock_shared_ts = now_mono
+                except Exception:
+                    pass
+
+            buckets: dict[str, list[dict[str, Any]]] = {"agencia": [], "backster": []}
+            for rp in raw_prods:
+                norm = _normalize_stock_product(rp, used_base)
+                if not norm:
+                    continue
+                comp_key = _classify_stock_company(rp, stock_shared_state)
+                buckets.setdefault(comp_key, []).append(norm)
+
+            now_ts = time.time()
+            for idx, c in enumerate(unified_comps):
+                cid = str(c.get("id") or f"comp-{idx + 1}").strip()
+                cname_l = str(c.get("name") or cid).lower()
+                if "backster" in cid.lower() or "backster" in cname_l:
+                    items = buckets.get("backster", [])
+                elif "agencia" in cid.lower() or "agencia" in cname_l or idx == 0:
+                    items = buckets.get("agencia", [])
+                else:
+                    items = buckets.get("backster", [])
+                stock_company_cache[cid] = {
+                    "products": items,
+                    "source": "live",
+                    "api_url": f"{used_base}/api/productos",
+                    "updated_at": now_ts,
+                    "error": "",
+                }
+        else:
+            for c in unified_comps:
+                cid = str(c.get("id") or "").strip()
+                if cid in stock_company_cache:
+                    stock_company_cache[cid]["source"] = "cached"
+
+    # 2) Empresas con stock_api_url dedicada
+    for c in dedicated_comps:
+        cid = str(c.get("id") or "").strip()
+        s_url = str(c.get("stock_api_url") or "").strip()
+        api_key = str(c.get("api_key") or "")
+        if not cid or not s_url:
+            continue
+        if "{ip}" in s_url:
+            lan = get_lan_ips()
+            s_url = s_url.replace("{ip}", lan[0] if lan else "127.0.0.1")
+        try:
+            raw_json = await asyncio.to_thread(_fetch_external_pnl_sync, s_url, api_key, 2.0)
+            orig = _origin_of_url(s_url)
+            items = [n for n in (_normalize_stock_product(rp, orig) for rp in _extract_products_list(raw_json)) if n]
+            stock_company_cache[cid] = {
+                "products": items,
+                "source": "live",
+                "api_url": s_url,
+                "updated_at": time.time(),
+                "error": "",
+            }
+            any_ok = True
+        except Exception as exc:
+            if cid in stock_company_cache:
+                stock_company_cache[cid]["source"] = "cached"
+                stock_company_cache[cid]["error"] = str(exc)[:100]
+
+    boards = _build_company_boards()
+    fp = _boards_fingerprint(boards)
+    if fp != last_company_boards_fp or force_broadcast:
+        last_company_boards_fp = fp
+        if any_ok:
+            _save_stock_cache()
+        boards_payload = {"type": "company_boards", "company_boards": boards}
+        await broadcast_to_tvs(boards_payload)
+        await broadcast_to_masters(boards_payload)
+    return any_ok
 
 
 def _build_company_boards() -> list[dict[str, Any]]:
-    """Construye los tableros de ranking por empresa (solo PnL% y grafica, nunca dinero)."""
+    """Construye las 2 pantallas de empresa como tableros de STOCK en tiempo real (sin PnL, sin graficas, sin precios)."""
     comps_cfg = pnl_api_config.get("companies") or _default_pnl_companies()
-    accepted_pcs = [p for p in pcs.values() if p.status == "accepted"]
     now_str = time.strftime("%H:%M:%S")
-    months_es = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"]
-    lt = time.localtime()
-    date_label = f"{lt.tm_mday:02d} {months_es[max(0, min(11, lt.tm_mon - 1))]}"
-
     boards: list[dict[str, Any]] = []
     for comp in comps_cfg:
         cid = str(comp.get("id") or "").strip()
         cname = str(comp.get("name") or cid or "Empresa").strip()
         if not cid:
             continue
-        rows: list[dict[str, Any]] = []
-        for pc in accepted_pcs:
-            pnl = _build_pc_pnl(pc)
-            comp_entry = None
-            for c_item in (pnl.get("companies") or []):
-                if str(c_item.get("name") or "").strip().lower() == cname.lower():
-                    comp_entry = c_item
-                    break
-            if comp_entry is None:
-                comp_entry = _neutral_company_pnl(cname, source="empty")
-            series = [float(x) for x in (comp_entry.get("series") or [])[-20:]]
-            delta = round(float(comp_entry.get("delta_pct") or 0.0), 1)
-            is_neu = bool(comp_entry.get("neutral")) or len(series) < 2
-            peak = round(max(series), 1) if series else delta
-            words = [w for w in re.split(r"\s+", (pc.name or pc.pc_id).strip()) if w]
-            initials = (words[0][0] + (words[1][0] if len(words) > 1 else (words[0][1] if len(words[0]) > 1 else ""))).upper() if words else "TV"
-            rows.append({
-                "pc_id": pc.pc_id,
-                "name": pc.name,
-                "worker_user": pc.worker_user or pc.hostname or pc.pc_id,
-                "initial": initials[:2],
-                "online": bool(pc.online),
-                "delta_pct": delta,
-                "peak_pct": peak,
-                "points_count": len(series),
-                "series": [] if is_neu else series,
-                "status": str(comp_entry.get("status") or ("pos" if delta > 0 else ("neg" if delta < 0 else "neu"))),
-                "neutral": is_neu,
-                "tendencia": str(comp_entry.get("tendencia") or "estable"),
-            })
-
-        rows.sort(key=lambda r: (0 if not r["neutral"] else 1, -r["delta_pct"], 0 if r["online"] else 1, r["name"].lower()))
-        prev_map = company_prev_ranks.get(cid, {})
-        next_map: dict[str, int] = {}
-        for idx, row in enumerate(rows, start=1):
-            row["rank"] = idx
-            prev_r = prev_map.get(row["pc_id"], idx)
-            row["prev_rank"] = prev_r
-            row["rank_delta"] = prev_r - idx
-            next_map[row["pc_id"]] = idx
-        company_prev_ranks[cid] = next_map
-
-        active_deltas = [r["delta_pct"] for r in rows if not r["neutral"]]
-        avg_delta = round(sum(active_deltas) / len(active_deltas), 1) if active_deltas else 0.0
+        cached = stock_company_cache.get(cid) or {}
+        items = list(cached.get("products") or [])
+        source = str(cached.get("source") or ("live" if items else "waiting"))
         boards.append({
             "screen_id": f"company:{cid}",
             "company_id": cid,
+            "board_type": "stock",
             "name": cname,
-            "subtitle": "Rendimiento en tiempo real · PnL",
+            "subtitle": "Stock en tiempo real",
+            "source": source,
             "updated_at": now_str,
-            "date_label": date_label,
-            "total_workers": len(rows),
-            "active_workers": sum(1 for r in rows if r["online"]),
-            "avg_delta_pct": avg_delta,
-            "has_live_data": len(active_deltas) > 0,
-            "rows": rows,
+            "total_products": len(items),
+            "total_units": sum(int(p.get("stock") or 0) for p in items),
+            "in_stock_count": sum(1 for p in items if p.get("status") == "ok"),
+            "low_stock_count": sum(1 for p in items if p.get("status") == "low"),
+            "out_stock_count": sum(1 for p in items if p.get("status") == "out"),
+            "products": items,
         })
     return boards
 
 
-_sfu_pub_cache: tuple[float, set[str]] = (0.0, set())
+_sfu_pub_cache: tuple[float, dict[str, int]] = (0.0, {})
 
 
 def _get_sfu_port() -> int:
@@ -1343,23 +1604,33 @@ def _sfu_token_for(pc_id: str) -> str:
     return hmac.new(sec.encode("utf-8"), pc_id.strip().lower().encode("utf-8"), hashlib.sha256).hexdigest()
 
 
-def _sfu_publishers_sync() -> set[str]:
+def _sfu_publishers_sync(force: bool = False) -> dict[str, int]:
     global _sfu_pub_cache
     sfu_port = _get_sfu_port()
     if sfu_port <= 0:
-        return set()
+        return {}
     now = time.monotonic()
-    if (now - _sfu_pub_cache[0]) < 1.0:
+    if not force and (now - _sfu_pub_cache[0]) < 0.8:
         return _sfu_pub_cache[1]
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{sfu_port}/publishers", timeout=0.35) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            pubs = {str(x).strip().lower() for x in (data.get("publishers") or []) if str(x).strip()}
-            _sfu_pub_cache = (now, pubs)
-            return pubs
+            sessions_raw = data.get("sessions")
+            out: dict[str, int] = {}
+            if isinstance(sessions_raw, dict):
+                for k, v in sessions_raw.items():
+                    ks = str(k).strip().lower()
+                    if ks:
+                        out[ks] = int(v or 1)
+            for x in (data.get("publishers") or []):
+                ks = str(x).strip().lower()
+                if ks and ks not in out:
+                    out[ks] = 1
+            _sfu_pub_cache = (now, out)
+            return out
     except Exception:
-        _sfu_pub_cache = (now, set())
-        return set()
+        _sfu_pub_cache = (now, {})
+        return {}
 
 
 def _sfu_post_sync(path: str, payload: dict[str, Any], timeout: float = 3.0) -> tuple[int, dict[str, Any]]:
@@ -1404,9 +1675,12 @@ class PCState:
     last_frame: str = ""
     last_frame_format: str = "jpeg"
     webrtc_announced: bool = False
+    last_sfu_session: int = 0
     websocket: WebSocket | None = field(default=None, repr=False)
 
     def to_public_dict(self, include_frame: bool = True) -> dict[str, Any]:
+        sfu_sessions = _sfu_publishers_sync()
+        sfu_sess = int(sfu_sessions.get(self.pc_id.lower(), 0))
         payload: dict[str, Any] = {
             "pc_id": self.pc_id,
             "name": self.name,
@@ -1418,7 +1692,8 @@ class PCState:
             "resolution": self.resolution,
             "online": self.online,
             "last_seen": self.last_seen,
-            "webrtc_ready": self.pc_id.lower() in _sfu_publishers_sync(),
+            "webrtc_ready": sfu_sess > 0,
+            "sfu_session": sfu_sess,
             "pnl": _build_pc_pnl(self),
         }
         if include_frame and self.last_frame:
@@ -1905,6 +2180,7 @@ class PnlCompanyConfig(BaseModel):
     id: str = ""
     name: str = "Empresa"
     api_url: str = ""
+    stock_api_url: str = ""
     api_key: str = ""
 
 
@@ -2687,6 +2963,10 @@ async def api_system_reset(request: Request) -> JSONResponse:
     pnl_company_errors.clear()
     pnl_last_fingerprints.clear()
     _save_pnl_cache()
+    global last_company_boards_fp
+    stock_company_cache.clear()
+    last_company_boards_fp = ""
+    _save_stock_cache()
 
     for pid in old_ids:
         await broadcast_to_masters({"type": "pc_removed", "pc_id": pid, "tv_config": tv_config})
@@ -2920,6 +3200,7 @@ async def api_set_pnl_config(payload: PnlApiConfigRequest, request: Request) -> 
                 "id": cid,
                 "name": (c.name.strip() or f"Empresa {idx + 1}")[:30],
                 "api_url": c.api_url.strip()[:400],
+                "stock_api_url": c.stock_api_url.strip()[:400],
                 "api_key": c.api_key.strip()[:250],
             })
         pnl_api_config = {
@@ -2946,6 +3227,7 @@ async def api_set_pnl_config(payload: PnlApiConfigRequest, request: Request) -> 
             pc_dict = pc.to_public_dict(include_frame=False)
             await broadcast_to_tvs({"type": "pc_status", "pc": pc_dict})
             await broadcast_to_masters({"type": "pc_status", "pc": pc_dict})
+        await _refresh_company_stock_once(force_broadcast=True)
 
     matched_total = sum(len(v) for v in pnl_company_cache.values())
     return JSONResponse(
@@ -3165,6 +3447,79 @@ async def api_webrtc_subscribe(
     if code >= 400:
         raise HTTPException(status_code=code, detail=str(data.get("detail") or "Stream WebRTC no disponible."))
     return JSONResponse(data)
+
+
+@app.post("/api/webrtc/keyframe/{pc_id}")
+async def api_webrtc_keyframe(
+    pc_id: str,
+    thalix_session: str | None = Cookie(default=None),
+    thalix_tv_token: str | None = Cookie(default=None),
+) -> JSONResponse:
+    sess = auth_manager.get_session(thalix_session)
+    is_admin = bool(sess and sess.get("role") == "admin")
+    tv_ok, _ = _is_tv_authorized(thalix_session, thalix_tv_token)
+    if not is_admin and not tv_ok:
+        raise HTTPException(status_code=401, detail="Sesión requerida.")
+    code, data = await asyncio.to_thread(
+        _sfu_post_sync, f"/internal/keyframe/{urllib.parse.quote(pc_id.strip().lower(), safe='')}", {}, 1.0
+    )
+    if code >= 400:
+        return JSONResponse({"ok": False}, status_code=code)
+    return JSONResponse(data)
+
+
+@app.get("/api/company-boards")
+async def api_get_company_boards(
+    request: Request,
+    refresh: bool = False,
+    thalix_session: str | None = Cookie(default=None),
+    thalix_tv_token: str | None = Cookie(default=None),
+) -> JSONResponse:
+    sess = auth_manager.get_session(thalix_session)
+    is_admin = bool(sess and sess.get("role") == "admin")
+    tv_ok, _ = _is_tv_authorized(thalix_session, _extract_tv_token(request, thalix_tv_token))
+    if not is_admin and not tv_ok:
+        raise HTTPException(status_code=401, detail="Sesión requerida.")
+    if refresh:
+        await _refresh_company_stock_once(force_broadcast=False)
+    return JSONResponse({"ok": True, "company_boards": _build_company_boards()})
+
+
+@app.get("/api/stock/image")
+async def api_stock_image(
+    request: Request,
+    src: str = "",
+    thalix_session: str | None = Cookie(default=None),
+    thalix_tv_token: str | None = Cookie(default=None),
+) -> Any:
+    from fastapi import Response as FastAPIResponse
+    sess = auth_manager.get_session(thalix_session)
+    is_admin = bool(sess and sess.get("role") == "admin")
+    tv_ok, _ = _is_tv_authorized(thalix_session, _extract_tv_token(request, thalix_tv_token))
+    if not is_admin and not tv_ok:
+        raise HTTPException(status_code=401, detail="Sesión requerida.")
+    clean = src.strip()
+    if not clean.startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="URL inválida.")
+    parsed = urllib.parse.urlparse(clean)
+    host = (parsed.hostname or "").lower()
+    allowed_hosts = {"127.0.0.1", "localhost"} | {ip.lower() for ip in get_lan_ips()}
+    if stock_working_base:
+        wb_host = (urllib.parse.urlparse(stock_working_base).hostname or "").lower()
+        if wb_host:
+            allowed_hosts.add(wb_host)
+    if host not in allowed_hosts and not host.startswith(("192.168.", "10.")):
+        raise HTTPException(status_code=403, detail="Origen no permitido.")
+    try:
+        def _fetch_img() -> tuple[bytes, str]:
+            req = urllib.request.Request(clean, headers={"User-Agent": "ThalixVision/5.3"})
+            with urllib.request.urlopen(req, timeout=2.0) as r:
+                ctype = r.headers.get("Content-Type") or "image/jpeg"
+                return r.read(1_500_000), ctype
+        raw_bytes, ctype = await asyncio.to_thread(_fetch_img)
+        return FastAPIResponse(content=raw_bytes, media_type=ctype, headers={"Cache-Control": "public, max-age=120"})
+    except Exception:
+        raise HTTPException(status_code=404, detail="Imagen no disponible.")
 
 
 # ====== API GESTIÓN DE USUARIOS Y ROLES ======
@@ -3515,13 +3870,20 @@ async def ws_agent(websocket: WebSocket) -> None:
 
             elif msg_type == "webrtc_ready" and pc_id and pc_id in pcs:
                 global _sfu_pub_cache
-                await asyncio.sleep(0.25)
-                _sfu_pub_cache = (0.0, set())
+                is_ready = bool(data.get("ready", True))
                 state = pcs[pc_id]
                 state.last_seen = time.time()
+                if not is_ready:
+                    _sfu_pub_cache = (0.0, {})
+                    state.webrtc_announced = False
+                    state.last_sfu_session = 0
+                else:
+                    await asyncio.sleep(0.15)
+                    sessions = _sfu_publishers_sync(force=True)
+                    sess_id = int(sessions.get(pc_id.lower(), 0))
+                    state.last_sfu_session = sess_id
+                    state.webrtc_announced = sess_id > 0
                 pub_dict = state.to_public_dict(include_frame=False)
-                if pub_dict.get("webrtc_ready"):
-                    state.webrtc_announced = True
                 payload = {"type": "pc_status", "pc": pub_dict}
                 if state.status == "accepted":
                     await broadcast_to_tvs(payload)
@@ -3571,9 +3933,12 @@ async def ws_agent(websocket: WebSocket) -> None:
                 st_hb = pcs[pc_id]
                 st_hb.last_seen = time.time()
                 st_hb.online = True
-                if st_hb.status == "accepted" and not st_hb.webrtc_announced:
-                    if pc_id.lower() in _sfu_publishers_sync():
-                        st_hb.webrtc_announced = True
+                if st_hb.status == "accepted":
+                    sfu_sessions = _sfu_publishers_sync()
+                    cur_sess = int(sfu_sessions.get(pc_id.lower(), 0))
+                    if cur_sess != st_hb.last_sfu_session:
+                        st_hb.last_sfu_session = cur_sess
+                        st_hb.webrtc_announced = cur_sess > 0
                         hb_payload = {"type": "pc_status", "pc": st_hb.to_public_dict(include_frame=False)}
                         await broadcast_to_tvs(hb_payload)
                         await broadcast_to_masters(hb_payload)
@@ -3583,6 +3948,7 @@ async def ws_agent(websocket: WebSocket) -> None:
         if pc_id and pc_id in pcs and pcs[pc_id].websocket is websocket:
             pcs[pc_id].online = False
             pcs[pc_id].webrtc_announced = False
+            pcs[pc_id].last_sfu_session = 0
             pcs[pc_id].websocket = None
             payload = {
                 "type": "pc_status",

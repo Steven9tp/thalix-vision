@@ -353,14 +353,17 @@
     if (pnlBox) pnlBox.innerHTML = buildDualPnlHtml(pc.pnl);
     if (window.ThalixWebRTC) {
       if (pc.online && pc.webrtc_ready) {
-        if (!window.ThalixWebRTC.hasPeer(pc.pc_id)) {
+        const nextSess = Number(pc.sfu_session || 0);
+        if (!window.ThalixWebRTC.hasPeer(pc.pc_id) || (nextSess > 0 && window.ThalixWebRTC.getSession(pc.pc_id) !== nextSess)) {
           const vid = tile.querySelector("video.webrtc-video");
           if (vid) {
-            window.ThalixWebRTC.attach(pc.pc_id, vid, tvConfig.audio_pc_id === pc.pc_id && !tvLocalMuted);
+            window.ThalixWebRTC.attach(pc.pc_id, vid, tvConfig.audio_pc_id === pc.pc_id && !tvLocalMuted, nextSess);
           }
         }
-      } else if (!pc.online) {
-        window.ThalixWebRTC.detach(pc.pc_id);
+      } else {
+        if (window.ThalixWebRTC.hasPeer(pc.pc_id)) {
+          window.ThalixWebRTC.detach(pc.pc_id);
+        }
       }
     }
     return true;
@@ -441,7 +444,7 @@
         vid.muted = !(tvConfig.audio_pc_id === pc.pc_id && !tvLocalMuted);
         tile.appendChild(vid);
         if (pc.webrtc_ready && window.ThalixWebRTC) {
-          window.ThalixWebRTC.attach(pc.pc_id, vid, tvConfig.audio_pc_id === pc.pc_id && !tvLocalMuted);
+          window.ThalixWebRTC.attach(pc.pc_id, vid, tvConfig.audio_pc_id === pc.pc_id && !tvLocalMuted, Number(pc.sfu_session || 0));
         }
 
         const ph = document.createElement("div");
@@ -504,7 +507,7 @@
       focusBadge.hidden = true;
       return;
     }
-    const pc = pcMap.get(active.pcId);
+    const pc = getScreenById(active.pcId);
     if (active.pinned) {
       focusName.textContent = `${pc ? pc.name : active.pcId} · FIJA (Prioridad)`;
       focusTimer.textContent = active.adminPinned ? "Fijada por Admin" : "OK / Atrás: Desfijar";

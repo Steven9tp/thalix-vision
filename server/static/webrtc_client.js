@@ -81,14 +81,14 @@
     cur.retryTimer = setTimeout(() => {
       const latest = peers.get(pcId);
       if (latest && latest.videoEl && document.contains(latest.videoEl)) {
-        startPeer(pcId, latest.videoEl, latest.isAudioActive);
+        startPeer(pcId, latest.videoEl, latest.isAudioActive, latest.sfuSession);
       } else {
         cleanupEntry(pcId);
       }
     }, delayMs);
   }
 
-  async function startPeer(pcId, videoEl, isAudioActive) {
+  async function startPeer(pcId, videoEl, isAudioActive, sfuSession = 0) {
     cleanupEntry(pcId);
     if (!window.RTCPeerConnection || !videoEl) return;
 
@@ -97,11 +97,13 @@
       pc,
       videoEl,
       isAudioActive: Boolean(isAudioActive),
+      sfuSession: Number(sfuSession || 0),
       connected: false,
       retryTimer: null,
       watchdogTimer: null,
       statsTimer: null,
       lastFramesDecoded: -1,
+      lastBytesReceived: -1,
       stallCount: 0,
     };
     peers.set(pcId, entry);
@@ -169,26 +171,37 @@
         }
       }, 6000);
 
-      // Continuous freeze detector: if decoded video frames stall for ~12s, auto-recover
+      // Continuous freeze detector: request keyframe at 8s, only reconnect after 24s of zero frames & bytes
       cur.statsTimer = setInterval(async () => {
         const latest = peers.get(pcId);
         if (!latest || latest !== cur || !latest.connected) return;
         try {
           const stats = await pc.getStats();
           let decoded = -1;
+          let bytesRx = -1;
           stats.forEach((r) => {
-            if (r.type === "inbound-rtp" && r.kind === "video" && typeof r.framesDecoded === "number") {
-              decoded = r.framesDecoded;
+            if (r.type === "inbound-rtp" && r.kind === "video") {
+              if (typeof r.framesDecoded === "number") decoded = r.framesDecoded;
+              if (typeof r.bytesReceived === "number") bytesRx = r.bytesReceived;
             }
           });
-          if (decoded >= 0) {
-            if (decoded > latest.lastFramesDecoded) {
-              latest.lastFramesDecoded = decoded;
+          if (decoded >= 0 || bytesRx >= 0) {
+            const progressed =
+              (decoded >= 0 && decoded > latest.lastFramesDecoded) ||
+              (bytesRx >= 0 && bytesRx > latest.lastBytesReceived);
+            if (progressed) {
+              if (decoded >= 0) latest.lastFramesDecoded = decoded;
+              if (bytesRx >= 0) latest.lastBytesReceived = bytesRx;
               latest.stallCount = 0;
             } else {
               latest.stallCount += 1;
-              if (latest.stallCount >= 5) {
-                scheduleRetry(pcId, 600);
+              if (latest.stallCount === 2) {
+                fetch(`/api/webrtc/keyframe/${encodeURIComponent(pcId)}`, {
+                  method: "POST",
+                  credentials: "same-origin",
+                }).catch(() => {});
+              } else if (latest.stallCount >= 6) {
+                scheduleRetry(pcId, 800);
               }
             }
           }
@@ -200,16 +213,27 @@
   }
 
   window.ThalixWebRTC = {
-    attach(pcId, videoEl, isAudioActive = false) {
+    attach(pcId, videoEl, isAudioActive = false, sfuSession = 0) {
       if (!pcId || !videoEl || !window.RTCPeerConnection) return;
+      const nextSess = Number(sfuSession || 0);
       const existing = peers.get(pcId);
       if (existing) {
+        if (nextSess > 0 && existing.sfuSession > 0 && existing.sfuSession !== nextSess) {
+          startPeer(pcId, videoEl, isAudioActive, nextSess);
+          return;
+        }
+        if (nextSess > 0 && existing.sfuSession === 0) {
+          existing.sfuSession = nextSess;
+        }
         existing.isAudioActive = Boolean(isAudioActive);
         if (existing.videoEl === videoEl) {
           applyAudioState(existing);
           if (existing.connected && videoEl.videoWidth > 0) {
             const wrap = videoEl.parentElement;
             if (wrap) wrap.classList.add("webrtc-active");
+          }
+          if (videoEl.paused && videoEl.srcObject) {
+            videoEl.play().catch(() => {});
           }
           return;
         }
@@ -224,7 +248,12 @@
           return;
         }
       }
-      startPeer(pcId, videoEl, isAudioActive);
+      startPeer(pcId, videoEl, isAudioActive, nextSess);
+    },
+
+    getSession(pcId) {
+      const entry = peers.get(pcId);
+      return entry ? Number(entry.sfuSession || 0) : 0;
     },
 
     setAudioTarget(audioPcId, localMuted = false) {

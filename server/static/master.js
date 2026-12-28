@@ -1712,7 +1712,7 @@ function handlePcUpdate(pc) {
   const vidEl = entry.card.querySelector("video.webrtc-video");
   if (vidEl && window.ThalixWebRTC) {
     if (pc.online && pc.webrtc_ready) {
-      window.ThalixWebRTC.attach(pc.pc_id, vidEl, false);
+      window.ThalixWebRTC.attach(pc.pc_id, vidEl, false, Number(pc.sfu_session || 0));
     } else {
       window.ThalixWebRTC.detach(pc.pc_id);
     }
@@ -1833,9 +1833,24 @@ function applyGridScreenOrder() {
   const boards = Array.isArray(window.__thalixCompanyBoards) ? window.__thalixCompanyBoards : [];
   const pcsList = Array.from(pcMap.values()).map((e) => e.data);
   const ordered = window.ThalixBoards.orderScreens(boards, pcsList, tvConfig);
+  const desiredEls = [];
   ordered.forEach((item) => {
     const el = item.kind === "company" ? companyCardMap.get(item.id) : (pcMap.get(item.id) && pcMap.get(item.id).card);
-    if (el) gridEl.appendChild(el);
+    if (el) desiredEls.push(el);
+  });
+  const currentEls = Array.from(gridEl.children);
+  if (
+    currentEls.length === desiredEls.length &&
+    currentEls.every((c, idx) => c === desiredEls[idx])
+  ) {
+    return; // Ya está en orden: no mover nodos DOM para nunca pausar <video>
+  }
+  desiredEls.forEach((el) => {
+    gridEl.appendChild(el);
+    const v = el.querySelector && el.querySelector("video.webrtc-video");
+    if (v && v.srcObject && v.paused) {
+      v.play().catch(() => {});
+    }
   });
 }
 
@@ -1862,7 +1877,7 @@ function renderCompanyBoardCards() {
           <div class="pc-name-wrap">
             <span class="dot dot-green"></span>
             <span class="pc-name"></span>
-            <span class="pc-meta">Empresa</span>
+            <span class="pc-meta">Stock · Tiempo real</span>
           </div>
           <span class="status-badge online">En vivo</span>
         </div>
@@ -1874,26 +1889,26 @@ function renderCompanyBoardCards() {
       `;
       card.querySelector("[data-cb-pin]").addEventListener("click", () => {
         const isPinned = tvConfig.mode === "focus" && tvConfig.focused_pc_id === b.screen_id && Boolean(tvConfig.focus_pinned);
-        setTvConfig({
+        updateTvConfig({
           mode: isPinned ? "grid" : "focus",
           focused_pc_id: isPinned ? null : b.screen_id,
           pinned: !isPinned,
-          target_tv_id: getSelectedTvTarget(),
+          target_tv_id: selectedTvTarget,
         });
       });
       card.querySelector("[data-cb-focus]").addEventListener("click", () => {
-        setTvConfig({
+        updateTvConfig({
           mode: "focus",
           focused_pc_id: b.screen_id,
           pinned: false,
-          target_tv_id: getSelectedTvTarget(),
+          target_tv_id: selectedTvTarget,
         });
       });
       card.querySelector("[data-cb-hide]").addEventListener("click", () => {
         const curHidden = new Set(tvConfig.hidden_pcs || []);
         if (curHidden.has(b.screen_id)) curHidden.delete(b.screen_id);
         else curHidden.add(b.screen_id);
-        setTvConfig({ hidden_pcs: Array.from(curHidden) });
+        updateTvConfig({ hidden_pcs: Array.from(curHidden) });
       });
       companyCardMap.set(b.screen_id, card);
       gridEl.appendChild(card);
@@ -1994,7 +2009,7 @@ document.getElementById("btn-order-reset")?.addEventListener("click", () => {
 });
 document.getElementById("btn-order-save")?.addEventListener("click", async () => {
   const chk = document.getElementById("order-show-companies");
-  await setTvConfig({
+  await updateTvConfig({
     screen_order: draftOrderIds.map((x) => x.id),
     show_company_screens: chk ? chk.checked : true,
   });
@@ -2381,7 +2396,8 @@ function renderPnlCompaniesEditor() {
         <input type="text" class="modal-input" data-pf="name" placeholder="Nombre empresa" value="${escapeHtml(comp.name || "")}" style="flex:1;" />
         ${pnlCompaniesDraft.length > 1 ? `<button type="button" class="btn-mini btn-coral" data-pdel="${idx}">Quitar</button>` : ""}
       </div>
-      <input type="text" class="modal-input" data-pf="api_url" placeholder="http://{ip}:7878/api/metrics/agencia" value="${escapeHtml(comp.api_url || "")}" />
+      <input type="text" class="modal-input" data-pf="api_url" placeholder="API PnL: http://{ip}:7878/api/metrics/agencia" value="${escapeHtml(comp.api_url || "")}" />
+      <input type="text" class="modal-input" data-pf="stock_api_url" placeholder="API Stock (auto: http://{ip}:7878/api/productos)" value="${escapeHtml(comp.stock_api_url || "")}" />
       <input type="password" class="modal-input" data-pf="api_key" placeholder="Token / API Key (opcional)" value="${escapeHtml(comp.api_key || "")}" />
     `;
     box.querySelectorAll("[data-pf]").forEach((inp) => {

@@ -159,6 +159,10 @@ class MainActivity : AppCompatActivity() {
                 @JavascriptInterface
                 fun stopScreenShare() {
                     runOnUiThread {
+                        if (!ScreenShareService.isRunning) {
+                            pushShareStatusToWeb("idle", false)
+                            return@runOnUiThread
+                        }
                         val stopIntent = Intent(this@MainActivity, ScreenShareService::class.java).apply {
                             action = ScreenShareService.ACTION_STOP
                         }

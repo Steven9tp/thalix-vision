@@ -38,6 +38,8 @@ use webrtc::track::track_local::TrackLocal;
 
 type HmacSha256 = Hmac<Sha256>;
 
+static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+
 enum WsOut {
     Text(String),
     Pong(Vec<u8>),
@@ -46,6 +48,7 @@ enum WsOut {
 /// Persistent media channel per pc_id so connected TVs/Admins keep receiving
 /// seamlessly across phone/PC reconnects, screen-off/on, rotation, or restarts.
 struct Channel {
+    session_id: u64,
     video_track: Arc<TrackLocalStaticSample>,
     audio_track: Arc<TrackLocalStaticSample>,
     active: AtomicBool,
@@ -53,12 +56,14 @@ struct Channel {
     video_bytes: AtomicU64,
     audio_frames: AtomicU64,
     cmd_tx: Mutex<Option<mpsc::UnboundedSender<WsOut>>>,
+    last_sps_pps: Mutex<Option<Bytes>>,
     last_keyframe: Mutex<Option<Bytes>>,
     peers: Mutex<Vec<Weak<RTCPeerConnection>>>,
 }
 
 impl Channel {
     fn new(pc_id: &str) -> Self {
+        let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
         let video_track = Arc::new(TrackLocalStaticSample::new(
             RTCRtpCodecCapability {
                 mime_type: MIME_TYPE_H264.to_owned(),
@@ -76,6 +81,7 @@ impl Channel {
             format!("thalix-{}", pc_id),
         ));
         Self {
+            session_id,
             video_track,
             audio_track,
             active: AtomicBool::new(false),
@@ -83,6 +89,7 @@ impl Channel {
             video_bytes: AtomicU64::new(0),
             audio_frames: AtomicU64::new(0),
             cmd_tx: Mutex::new(None),
+            last_sps_pps: Mutex::new(None),
             last_keyframe: Mutex::new(None),
             peers: Mutex::new(Vec::new()),
         }
@@ -135,12 +142,17 @@ impl AppState {
         )
     }
 
-    async fn active_publishers(&self) -> Vec<String> {
+    async fn active_publishers_with_sessions(&self) -> (Vec<String>, HashMap<String, u64>) {
         let map = self.channels.read().await;
-        map.iter()
-            .filter(|(_, ch)| ch.active.load(Ordering::Acquire))
-            .map(|(k, _)| k.clone())
-            .collect()
+        let mut pubs = Vec::new();
+        let mut sessions = HashMap::new();
+        for (k, ch) in map.iter() {
+            if ch.active.load(Ordering::Acquire) {
+                pubs.push(k.clone());
+                sessions.insert(k.clone(), ch.session_id);
+            }
+        }
+        (pubs, sessions)
     }
 }
 
@@ -176,57 +188,111 @@ fn verify_token(secret: &str, pc_id: &str, token: Option<&str>) -> bool {
     expected.eq_ignore_ascii_case(tok.trim())
 }
 
-fn contains_idr_nal(data: &[u8]) -> bool {
+/// Scans Annex-B NAL units (00 00 01 or 00 00 00 01).
+/// Returns (extracted_sps_pps_bytes, has_idr, has_sps_or_pps_inline).
+fn extract_sps_pps_and_check_idr(data: &[u8]) -> (Option<Vec<u8>>, bool, bool) {
+    let mut starts: Vec<(usize, usize)> = Vec::new();
     let mut i = 0;
-    while i + 4 < data.len() {
+    while i + 3 < data.len() {
         if data[i] == 0 && data[i + 1] == 0 {
-            let (sc_len, nal_idx) = if data[i + 2] == 1 {
-                (3, i + 3)
-            } else if data[i + 2] == 0 && i + 3 < data.len() && data[i + 3] == 1 {
-                (4, i + 4)
-            } else {
-                i += 1;
+            if data[i + 2] == 1 {
+                starts.push((i, i + 3));
+                i += 3;
                 continue;
-            };
-            if nal_idx < data.len() {
-                let nal_type = data[nal_idx] & 0x1F;
-                if nal_type == 5 {
-                    return true;
-                }
+            } else if data[i + 2] == 0 && i + 3 < data.len() && data[i + 3] == 1 {
+                starts.push((i, i + 4));
+                i += 4;
+                continue;
             }
-            i += sc_len;
+        }
+        i += 1;
+    }
+    let mut sps_pps = Vec::new();
+    let mut has_idr = false;
+    let mut has_sps = false;
+    let mut has_pps = false;
+    for idx in 0..starts.len() {
+        let (sc_start, nal_pos) = starts[idx];
+        let nal_end = if idx + 1 < starts.len() {
+            starts[idx + 1].0
         } else {
-            i += 1;
+            data.len()
+        };
+        if nal_pos < nal_end {
+            let nal_type = data[nal_pos] & 0x1F;
+            if nal_type == 7 {
+                has_sps = true;
+                sps_pps.extend_from_slice(&data[sc_start..nal_end]);
+            } else if nal_type == 8 {
+                has_pps = true;
+                sps_pps.extend_from_slice(&data[sc_start..nal_end]);
+            } else if nal_type == 5 {
+                has_idr = true;
+            }
         }
     }
-    false
+    let extracted = if !sps_pps.is_empty() {
+        Some(sps_pps)
+    } else {
+        None
+    };
+    (extracted, has_idr, has_sps && has_pps)
 }
 
 async fn health_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let pubs = state.active_publishers().await;
+    let (pubs, sessions) = state.active_publishers_with_sessions().await;
     let map = state.channels.read().await;
     let mut stats = serde_json::Map::new();
     for (k, ch) in map.iter() {
+        let has_sps_pps = ch.last_sps_pps.lock().await.is_some();
+        let has_keyframe = ch.last_keyframe.lock().await.is_some();
         stats.insert(
             k.clone(),
             serde_json::json!({
                 "active": ch.active.load(Ordering::Acquire),
+                "session_id": ch.session_id,
                 "video_frames": ch.video_frames.load(Ordering::Relaxed),
                 "video_bytes": ch.video_bytes.load(Ordering::Relaxed),
                 "audio_frames": ch.audio_frames.load(Ordering::Relaxed),
+                "has_sps_pps": has_sps_pps,
+                "has_keyframe": has_keyframe,
             }),
         );
     }
     Json(serde_json::json!({
         "ok": true,
         "publishers": pubs,
+        "sessions": sessions,
         "stats": stats,
     }))
 }
 
 async fn publishers_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let pubs = state.active_publishers().await;
-    Json(serde_json::json!({ "publishers": pubs }))
+    let (pubs, sessions) = state.active_publishers_with_sessions().await;
+    Json(serde_json::json!({ "publishers": pubs, "sessions": sessions }))
+}
+
+async fn keyframe_handler(
+    Path(pc_id): Path<String>,
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    let key = pc_id.trim().to_lowercase();
+    let ch = {
+        let map = state.channels.read().await;
+        map.get(&key)
+            .filter(|c| c.active.load(Ordering::Acquire))
+            .cloned()
+    };
+    if let Some(channel) = ch {
+        channel.send_cmd(r#"{"type":"keyframe"}"#).await;
+        (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "detail": "Publisher not active" })),
+        )
+            .into_response()
+    }
 }
 
 async fn audio_target_handler(
@@ -430,6 +496,14 @@ async fn subscribe_handler(
             tokio::time::sleep(Duration::from_millis(180)).await;
             let _ = vt
                 .write_sample(&Sample {
+                    data: kf.clone(),
+                    duration: Duration::from_millis(33),
+                    ..Default::default()
+                })
+                .await;
+            tokio::time::sleep(Duration::from_millis(520)).await;
+            let _ = vt
+                .write_sample(&Sample {
                     data: kf,
                     duration: Duration::from_millis(33),
                     ..Default::default()
@@ -522,8 +596,24 @@ async fn handle_ingest_ws(socket: WebSocket, pc_id: String, state: Arc<AppState>
                         .unwrap_or(33)
                         .clamp(10, 500) as u64;
                     last_video_ts = Some(ts_ms);
-                    let frame_bytes = Bytes::copy_from_slice(payload);
-                    if contains_idr_nal(payload) {
+                    let (sps_pps_opt, has_idr, has_inline_sps_pps) =
+                        extract_sps_pps_and_check_idr(payload);
+                    if let Some(sp) = sps_pps_opt {
+                        *channel.last_sps_pps.lock().await = Some(Bytes::from(sp));
+                    }
+                    let frame_bytes = if has_idr && !has_inline_sps_pps {
+                        if let Some(cached_sp) = channel.last_sps_pps.lock().await.clone() {
+                            let mut combined = Vec::with_capacity(cached_sp.len() + payload.len());
+                            combined.extend_from_slice(&cached_sp);
+                            combined.extend_from_slice(payload);
+                            Bytes::from(combined)
+                        } else {
+                            Bytes::copy_from_slice(payload)
+                        }
+                    } else {
+                        Bytes::copy_from_slice(payload)
+                    };
+                    if has_idr {
                         *channel.last_keyframe.lock().await = Some(frame_bytes.clone());
                     }
                     let _ = channel
@@ -653,6 +743,7 @@ async fn main() {
         .route("/ingest/:pc_id", get(ingest_handler))
         .route("/subscribe/:pc_id", post(subscribe_handler))
         .route("/internal/audio-target", post(audio_target_handler))
+        .route("/internal/keyframe/:pc_id", post(keyframe_handler))
         .with_state(state);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], http_port));
@@ -664,4 +755,59 @@ async fn main() {
         http_port, udp_port
     );
     axum::serve(listener, app).await.expect("SFU server error");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_combined_sps_pps_idr() {
+        let pkt: Vec<u8> = vec![
+            0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1E, // SPS (type 7)
+            0, 0, 0, 1, 0x68, 0xCE, 0x38, 0x80, // PPS (type 8)
+            0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00, // IDR (type 5)
+        ];
+        let (sp, has_idr, inline) = extract_sps_pps_and_check_idr(&pkt);
+        assert!(has_idr);
+        assert!(inline);
+        assert_eq!(
+            sp.unwrap(),
+            vec![0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1E, 0, 0, 0, 1, 0x68, 0xCE, 0x38, 0x80]
+        );
+    }
+
+    #[test]
+    fn test_extract_split_sps_pps_and_idr() {
+        let cfg_pkt: Vec<u8> = vec![
+            0, 0, 1, 0x67, 0x42, 0xE0, // SPS 3-byte start code
+            0, 0, 1, 0x68, 0xCE, 0x3C, // PPS 3-byte start code
+        ];
+        let (sp, has_idr, inline) = extract_sps_pps_and_check_idr(&cfg_pkt);
+        assert!(!has_idr);
+        assert!(inline);
+        assert!(sp.is_some());
+
+        let idr_only: Vec<u8> = vec![0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21];
+        let (sp2, has_idr2, inline2) = extract_sps_pps_and_check_idr(&idr_only);
+        assert!(has_idr2);
+        assert!(!inline2);
+        assert!(sp2.is_none());
+    }
+
+    #[test]
+    fn test_p_frame_and_hmac() {
+        let p_pkt: Vec<u8> = vec![0, 0, 0, 1, 0x41, 0x9A, 0x01, 0x02];
+        let (sp, has_idr, inline) = extract_sps_pps_and_check_idr(&p_pkt);
+        assert!(!has_idr);
+        assert!(!inline);
+        assert!(sp.is_none());
+
+        assert!(verify_token("", "mob-1", None));
+        let mut mac = HmacSha256::new_from_slice(b"secret123").unwrap();
+        mac.update(b"mob-1");
+        let tok = hex::encode(mac.finalize().into_bytes());
+        assert!(verify_token("secret123", "mob-1", Some(&tok)));
+        assert!(!verify_token("secret123", "mob-1", Some("badtoken")));
+    }
 }
