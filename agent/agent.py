@@ -37,9 +37,25 @@ def _load_device_token(server_ip: str, server_port: int, pc_id: str) -> str:
         return ""
     try:
         data = json.loads(TOKEN_STORE_PATH.read_text(encoding="utf-8"))
-        return str(data.get(f"{server_ip}:{server_port}:{pc_id}") or "")
+        if not isinstance(data, dict):
+            return ""
+        exact = str(data.get(f"{server_ip}:{server_port}:{pc_id}") or "").strip()
+        if exact:
+            return exact
+        by_pc = str(data.get(f"pc:{pc_id}") or "").strip()
+        if by_pc:
+            return by_pc
+        suffix = f":{pc_id}"
+        for k, v in data.items():
+            if isinstance(k, str) and k.endswith(suffix) and str(v or "").strip():
+                return str(v).strip()
+        return ""
     except Exception:
         return ""
+
+
+def has_saved_device_token(pc_id: str) -> bool:
+    return bool(_load_device_token("", 0, pc_id.strip().lower()))
 
 
 def _save_device_token(server_ip: str, server_port: int, pc_id: str, token: str) -> None:
@@ -54,6 +70,7 @@ def _save_device_token(server_ip: str, server_port: int, pc_id: str, token: str)
             except Exception:
                 data = {}
         data[f"{server_ip}:{server_port}:{pc_id}"] = token
+        data[f"pc:{pc_id}"] = token
         TOKEN_STORE_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
     except Exception:
         pass
@@ -283,12 +300,14 @@ async def run_agent(
     command_queue: queue.SimpleQueue | None = None,
     lossless: bool = False,
     worker_user: str = "",
+    discover_server: Callable[[int], str | None] | None = None,
+    on_server_ip_changed: Callable[[str], None] | None = None,
 ) -> None:
     _enable_dpi_awareness()
     hostname = socket.gethostname()
     display_name = pc_name.strip() or hostname
     pc_id = hostname.lower()
-    ws_url = f"ws://{server_ip}:{server_port}/ws/agent"
+    current_ip = server_ip.strip() or "127.0.0.1"
     interval = 1.0 / max(0.5, fps)
 
     def _stopped() -> bool:
@@ -298,8 +317,10 @@ async def run_agent(
         return bool(pause_event is not None and getattr(pause_event, "is_set", lambda: False)())
 
     first_connect = True
+    consecutive_failures = 0
     with mss.MSS() as sct:
         while not _stopped():
+            ws_url = f"ws://{current_ip}:{server_port}/ws/agent"
             try:
                 async with websockets.connect(
                     ws_url,
@@ -308,13 +329,14 @@ async def run_agent(
                     ping_timeout=10,
                     close_timeout=5,
                 ) as ws:
+                    consecutive_failures = 0
                     resolution = ""
                     try:
                         _, _, resolution = grab_screen_image(sct)
                     except Exception:
                         pass
 
-                    dev_tok = _load_device_token(server_ip, server_port, pc_id)
+                    dev_tok = _load_device_token(current_ip, server_port, pc_id)
                     await ws.send(
                         json.dumps(
                             {
@@ -346,7 +368,7 @@ async def run_agent(
                         bin_path = _find_rust_capture_bin()
                         if not bin_path:
                             return
-                        ingest_url = f"ws://{server_ip}:{sfu_port}/ingest/{pc_id}"
+                        ingest_url = f"ws://{current_ip}:{sfu_port}/ingest/{pc_id}"
                         if sfu_token:
                             ingest_url += f"?token={sfu_token}"
                         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -394,7 +416,7 @@ async def run_agent(
                                     nm = str(data.get("name") or display_name)
                                     tok = str(data.get("device_token") or "")
                                     if tok:
-                                        _save_device_token(server_ip, server_port, pc_id, tok)
+                                        _save_device_token(current_ip, server_port, pc_id, tok)
                                     if st == "accepted":
                                         last_hash = None
                                         sfu_p = int(data.get("sfu_port") or 0)
@@ -521,8 +543,23 @@ async def run_agent(
             except Exception:
                 if _stopped():
                     break
+                consecutive_failures += 1
                 if on_status:
                     on_status("offline", display_name)
+                if discover_server is not None and consecutive_failures >= 2 and (consecutive_failures % 2 == 0):
+                    try:
+                        found_ip = await asyncio.to_thread(discover_server, server_port)
+                        if found_ip and found_ip.strip() and found_ip.strip() != current_ip:
+                            current_ip = found_ip.strip()
+                            consecutive_failures = 0
+                            if on_server_ip_changed:
+                                try:
+                                    on_server_ip_changed(current_ip)
+                                except Exception:
+                                    pass
+                            continue
+                    except Exception:
+                        pass
                 await asyncio.sleep(1.5)
 
 

@@ -650,6 +650,25 @@ def start_client_agent(
         if name:
             agent_remote_name = name
 
+    def _discover_for_agent(target_port: int) -> str | None:
+        servers = discover_lan_servers(target_port)
+        if not servers:
+            return None
+        remote = next((s for s in servers if not s.get("is_self")), None)
+        chosen = remote or servers[0]
+        return str(chosen.get("ip") or "").strip() or None
+
+    def _on_ip_changed(new_ip: str) -> None:
+        try:
+            c = load_local_config()
+            if not _is_local_target_ip(str(c.get("server_ip") or "")) or not (c.get("dedicated_server_host") or c.get("is_local_server")):
+                c["server_ip"] = new_ip
+                save_local_config(c)
+            if current_local_session and not _is_local_target_ip(str(current_local_session.get("server_ip") or "")):
+                current_local_session["server_ip"] = new_ip
+        except Exception:
+            pass
+
     def _worker() -> None:
         asyncio.run(
             run_agent(
@@ -665,6 +684,8 @@ def start_client_agent(
                 command_queue=cmd_q,
                 lossless=lossless,
                 worker_user=worker_user,
+                discover_server=_discover_for_agent,
+                on_server_ip_changed=_on_ip_changed,
             )
         )
 
@@ -1996,19 +2017,32 @@ def main() -> None:
         start_local_server(port)
 
     if args.silent:
-        should_share_srv = bool(
-            cfg.get("remember_credentials") and cfg.get("share_server_screen") and (cfg.get("dedicated_server_host") or cfg.get("is_local_server"))
+        from agent.agent import has_saved_device_token
+
+        pc_id_local = socket.gethostname().lower()
+        is_host_local = bool(cfg.get("dedicated_server_host") or cfg.get("is_local_server"))
+        is_paired_client = bool(cfg.get("last_role_choice") == "client" and has_saved_device_token(pc_id_local))
+        should_share_client = bool(
+            (cfg.get("remember_credentials") and cfg.get("saved_role") == "client") or is_paired_client
         )
-        if (cfg.get("remember_credentials") and cfg.get("saved_role") == "client") or should_share_srv:
-            agent_ip = "127.0.0.1" if should_share_srv else str(cfg.get("server_ip", "127.0.0.1"))
+        should_share_admin = bool(
+            cfg.get("share_server_screen")
+            and (
+                is_host_local
+                or cfg.get("saved_role") == "admin"
+                or cfg.get("last_role_choice") == "admin"
+            )
+        )
+        if should_share_client or should_share_admin:
+            agent_ip = "127.0.0.1" if is_host_local else str(cfg.get("server_ip", "127.0.0.1"))
             start_client_agent(
                 agent_ip,
                 port,
                 str(cfg.get("pc_name", socket.gethostname())),
-                float(cfg.get("fps", 5.0)),
-                int(cfg.get("max_width", 1920)),
-                int(cfg.get("jpeg_quality", 95)),
-                bool(cfg.get("lossless", True)),
+                float(cfg.get("fps", 18.0)),
+                int(cfg.get("max_width", 1600)),
+                int(cfg.get("jpeg_quality", 76)),
+                bool(cfg.get("lossless", False)),
                 worker_user=str(cfg.get("saved_user") or ""),
             )
     else:
