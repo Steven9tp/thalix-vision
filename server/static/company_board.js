@@ -73,8 +73,8 @@
     const lowCnt = Number(board.low_stock_count ?? products.filter((p) => p.status === "low").length);
     const outCnt = Number(board.out_stock_count ?? products.filter((p) => p.status === "out").length);
     const src = String(board.source || "waiting");
-    const liveCls = src === "live" ? "live" : src === "cached" ? "cached" : "wait";
-    const liveTxt = src === "live" ? "En vivo" : src === "cached" ? "Caché" : "Esperando API";
+    const liveCls = src === "live" ? "live" : src === "backup" ? "backup" : src === "cached" ? "cached" : "wait";
+    const liveTxt = src === "live" ? "En vivo" : src === "backup" ? "Respaldo en vivo" : src === "cached" ? "Caché" : "Esperando API";
 
     const useVariants = Boolean(board.has_variants && Array.isArray(board.variant_groups));
     let colsHead = "";
@@ -240,6 +240,8 @@
       }
       .cb-live-tag.live { color: #15803d; background: #dcfce7; }
       .cb-live-tag.live .cb-live-dot { background: #16a34a; }
+      .cb-live-tag.backup { color: #0369a1; background: #e0f2fe; }
+      .cb-live-tag.backup .cb-live-dot { background: #0284c7; }
       .cb-live-tag.cached { color: #b45309; background: #fef3c7; }
       .cb-live-tag.cached .cb-live-dot { background: #d97706; }
       .cb-pills {

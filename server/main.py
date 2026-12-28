@@ -1274,6 +1274,9 @@ def _build_pc_pnl(pc: "PCState") -> dict[str, Any]:
 STOCK_CACHE_FILE = DATA_DIR / "stock_cache.json"
 stock_company_cache: dict[str, dict[str, Any]] = {}
 stock_working_base: str = ""
+stock_primary_base: str = ""
+stock_failover_active: bool = False
+stock_last_primary_probe: float = 0.0
 stock_shared_state: dict[str, Any] = {}
 stock_shared_ts: float = 0.0
 last_company_boards_fp: str = ""
@@ -1518,35 +1521,43 @@ def _origin_of_url(url: str) -> str:
     return ""
 
 
-def _candidate_unified_stock_bases(comps: list[dict[str, Any]]) -> list[str]:
-    bases: list[str] = []
-    def _add(b: str) -> None:
+def _candidate_unified_stock_bases(comps: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
+    """Devuelve (primary_bases, backup_bases) para failover/failback automático entre PCs."""
+    primaries: list[str] = []
+    backups: list[str] = []
+
+    def _add(target: list[str], b: str, exclude: list[str] | None = None) -> None:
         b = b.strip().rstrip("/")
-        if b and b.startswith(("http://", "https://")) and b not in bases:
-            bases.append(b)
+        if b and b.startswith(("http://", "https://")) and b not in target and (not exclude or b not in exclude):
+            target.append(b)
+
     for c in comps:
         u = str(c.get("stock_api_url") or "").strip()
         if u and "{ip}" not in u:
             orig = _origin_of_url(u)
             if orig:
-                _add(orig)
-    if stock_working_base:
-        _add(stock_working_base)
+                _add(primaries, orig)
     for c in comps:
         u = str(c.get("api_url") or "").strip()
         if u and "{ip}" not in u:
             orig = _origin_of_url(u)
             if orig:
-                _add(orig)
-    _add("http://127.0.0.1:7878")
-    for ip in get_lan_ips():
-        _add(f"http://{ip}:7878")
-    added_pcs = 0
+                _add(primaries, orig)
+
+    if stock_primary_base:
+        _add(primaries, stock_primary_base)
+
+    # Respaldo: todas las PCs aceptadas y en línea en el puerto 7878 + localhost + IPs LAN
     for pc in list(pcs.values()):
-        if pc.status == "accepted" and pc.online and pc.ip and added_pcs < 6:
-            _add(f"http://{pc.ip}:7878")
-            added_pcs += 1
-    return bases
+        if pc.status == "accepted" and pc.online and pc.ip:
+            _add(backups, f"http://{pc.ip}:7878", primaries)
+    _add(backups, "http://127.0.0.1:7878", primaries)
+    for ip in get_lan_ips():
+        _add(backups, f"http://{ip}:7878", primaries)
+
+    if not primaries and backups:
+        primaries.append(backups.pop(0))
+    return primaries, backups
 
 
 def _boards_fingerprint(boards: list[dict[str, Any]]) -> str:
@@ -1554,42 +1565,94 @@ def _boards_fingerprint(boards: list[dict[str, Any]]) -> str:
     return json.dumps(stripped, sort_keys=True, separators=(",", ":"))
 
 
+async def _probe_stock_base(base: str, api_key: str, timeout: float = 1.2) -> tuple[str, list[dict[str, Any]] | None]:
+    try:
+        raw_json = await asyncio.to_thread(_fetch_external_pnl_sync, f"{base}/api/productos", api_key, timeout)
+        return base, _extract_products_list(raw_json)
+    except Exception:
+        return base, None
+
+
 async def _refresh_company_stock_once(force_broadcast: bool = False) -> bool:
-    global stock_working_base, stock_shared_state, stock_shared_ts, last_company_boards_fp
+    global stock_working_base, stock_primary_base, stock_failover_active, stock_last_primary_probe
+    global stock_shared_state, stock_shared_ts, last_company_boards_fp
     comps_cfg = pnl_api_config.get("companies") or _default_pnl_companies()
     any_ok = False
 
-    # Separar empresas con stock_api_url dedicada vs gateway unificado (/api/productos)
+    # Separar empresas con stock_api_url dedicada vs gateway unificado (/api/productos o {ip})
     unified_comps: list[dict[str, Any]] = []
     dedicated_comps: list[dict[str, Any]] = []
     for c in comps_cfg:
         s_url = str(c.get("stock_api_url") or "").strip()
-        if s_url and not s_url.rstrip("/").endswith("/api/productos"):
+        if s_url and "{ip}" not in s_url and not s_url.rstrip("/").endswith("/api/productos"):
             dedicated_comps.append(c)
         else:
             unified_comps.append(c)
 
-    # 1) Gateway unificado (/api/productos) — 1 solo GET por ciclo y división exacta por empresa
+    # 1) Gateway unificado (/api/productos) con failover paralelo y failback automático a PC Principal
     if unified_comps:
-        bases = _candidate_unified_stock_bases(unified_comps)
+        primaries, backups = _candidate_unified_stock_bases(unified_comps)
+        primary_set = set(primaries)
+        api_key = str(unified_comps[0].get("api_key") or "")
+        had_prev_products = any(bool((stock_company_cache.get(str(c.get("id") or "")) or {}).get("products")) for c in unified_comps)
+
         raw_prods: list[dict[str, Any]] | None = None
         used_base = ""
-        api_key = str(unified_comps[0].get("api_key") or "")
+        used_is_backup = False
         prev_base = stock_working_base
-        for base in bases:
-            target_url = f"{base}/api/productos"
-            try:
-                raw_json = await asyncio.to_thread(_fetch_external_pnl_sync, target_url, api_key, 1.5)
-                raw_prods = _extract_products_list(raw_json)
-                used_base = base
-                stock_working_base = base
-                break
-            except Exception:
-                continue
+        now_mono = time.monotonic()
+
+        # A) Failback automático: si estamos en respaldo, re-sondear PC Principal cada 6s
+        if stock_failover_active and primaries and (now_mono - stock_last_primary_probe) >= 6.0:
+            stock_last_primary_probe = now_mono
+            for pb in primaries:
+                b_res, p_res = await _probe_stock_base(pb, api_key, 1.0)
+                if p_res is not None and (len(p_res) > 0 or not had_prev_products):
+                    raw_prods = p_res
+                    used_base = b_res
+                    used_is_backup = False
+                    stock_failover_active = False
+                    break
+
+        # B) Probar nodo activo actual (o primarios si aún no hay nodo activo)
+        if raw_prods is None:
+            first_try: list[str] = []
+            if stock_working_base and (stock_failover_active or stock_working_base in primary_set):
+                first_try.append(stock_working_base)
+            for pb in primaries:
+                if pb not in first_try:
+                    first_try.append(pb)
+            for cand in first_try:
+                b_res, p_res = await _probe_stock_base(cand, api_key, 1.3)
+                if p_res is not None:
+                    if len(p_res) > 0 or cand in primary_set or not had_prev_products:
+                        raw_prods = p_res
+                        used_base = b_res
+                        used_is_backup = b_res not in primary_set
+                        break
+
+        # C) Failover paralelo a TODAS las PCs secundarias si la principal cayó o no respondió
+        if raw_prods is None and backups:
+            results = await asyncio.gather(*(_probe_stock_base(b, api_key, 1.2) for b in backups))
+            best_non_empty = next(((b, p) for b, p in results if p is not None and len(p) > 0), None)
+            if best_non_empty is not None:
+                used_base, raw_prods = best_non_empty
+                used_is_backup = used_base not in primary_set
+                stock_failover_active = used_is_backup
+                stock_last_primary_probe = now_mono
+            elif not had_prev_products:
+                first_ok = next(((b, p) for b, p in results if p is not None), None)
+                if first_ok is not None:
+                    used_base, raw_prods = first_ok
+                    used_is_backup = used_base not in primary_set
+                    stock_failover_active = used_is_backup
+                    stock_last_primary_probe = now_mono
 
         if raw_prods is not None:
             any_ok = True
-            now_mono = time.monotonic()
+            stock_working_base = used_base
+            if not stock_primary_base and primaries:
+                stock_primary_base = primaries[0]
             if (used_base != prev_base) or (now_mono - stock_shared_ts) >= 15.0 or not stock_shared_state:
                 try:
                     sh = await asyncio.to_thread(_fetch_external_pnl_sync, f"{used_base}/api/state/shared", api_key, 1.2)
@@ -1608,6 +1671,8 @@ async def _refresh_company_stock_once(force_broadcast: bool = False) -> bool:
                 buckets.setdefault(comp_key, []).append(norm)
 
             now_ts = time.time()
+            src_mode = "backup" if used_is_backup else "live"
+            host_lbl = (urllib.parse.urlparse(used_base).netloc or used_base)
             for idx, c in enumerate(unified_comps):
                 cid = str(c.get("id") or f"comp-{idx + 1}").strip()
                 cname_l = str(c.get("name") or cid).lower()
@@ -1619,7 +1684,8 @@ async def _refresh_company_stock_once(force_broadcast: bool = False) -> bool:
                     items = buckets.get("backster", [])
                 stock_company_cache[cid] = {
                     "products": items,
-                    "source": "live",
+                    "source": src_mode,
+                    "active_host": host_lbl,
                     "api_url": f"{used_base}/api/productos",
                     "updated_at": now_ts,
                     "error": "",
@@ -1741,6 +1807,7 @@ def _build_company_boards() -> list[dict[str, Any]]:
             "name": cname,
             "subtitle": "Stock por tallas y color" if is_variants else "Stock en tiempo real",
             "source": source,
+            "active_host": str(cached.get("active_host") or ""),
             "updated_at": now_str,
             "total_products": len(items),
             "total_units": sum(int(p.get("stock") or 0) for p in items),
@@ -3388,6 +3455,10 @@ async def api_set_pnl_config(payload: PnlApiConfigRequest, request: Request) -> 
             ],
         }
     _save_json(PNL_API_FILE, pnl_api_config)
+    global stock_working_base, stock_primary_base, stock_failover_active
+    stock_working_base = ""
+    stock_primary_base = ""
+    stock_failover_active = False
 
     if any(c.get("api_url") for c in pnl_api_config["companies"]):
         await _refresh_external_pnl_once(force_broadcast=True)
