@@ -1342,7 +1342,58 @@ def _classify_stock_company(prod: dict[str, Any], shared_state: dict[str, Any]) 
     return "agencia"
 
 
-def _normalize_stock_product(raw: dict[str, Any], base_origin: str = "") -> dict[str, Any] | None:
+BK_COLOR_PALETTE: dict[str, tuple[str, str]] = {
+    "NEG": ("Negro", "#18181b"),
+    "BLA": ("Blanco", "#ffffff"),
+    "GRI": ("Gris", "#71717a"),
+    "AZU": ("Azul", "#2563eb"),
+    "ROJ": ("Rojo", "#dc2626"),
+    "VER": ("Verde", "#16a34a"),
+    "BEI": ("Beige", "#d6c7a9"),
+    "CAF": ("Café", "#78350f"),
+    "ROS": ("Rosa", "#ec4899"),
+    "AMA": ("Amarillo", "#eab308"),
+    "MOR": ("Morado", "#7c3aed"),
+    "NAR": ("Naranja", "#ea580c"),
+    "CEL": ("Celeste", "#38bdf8"),
+    "VIN": ("Vino", "#881337"),
+}
+
+_SIZE_ORDER = {"XXXS": 1, "XXS": 2, "XS": 3, "S": 4, "M": 5, "L": 6, "XL": 7, "XXL": 8, "2XL": 8, "3XL": 9, "UNICA": 99, "ÚNICA": 99}
+
+
+def _size_sort_key(sz: str) -> tuple[int, float, str]:
+    s = sz.strip().upper()
+    if s in _SIZE_ORDER:
+        return (0, float(_SIZE_ORDER[s]), s)
+    try:
+        return (1, float(s), s)
+    except Exception:
+        return (2, 0.0, s)
+
+
+def _resolve_color_meta(code: str, shared_state: dict[str, Any] | None) -> tuple[str, str]:
+    cu = code.strip().upper()
+    if not cu:
+        return "", ""
+    if isinstance(shared_state, dict):
+        cc = shared_state.get("custom_colors")
+        clist = cc if isinstance(cc, list) else (cc.get("custom") if isinstance(cc, dict) else [])
+        if isinstance(clist, list):
+            for item in clist:
+                if isinstance(item, dict) and str(item.get("code") or "").strip().upper() == cu:
+                    return str(item.get("name") or cu), str(item.get("hex") or "#71717a")
+    if cu in BK_COLOR_PALETTE:
+        return BK_COLOR_PALETTE[cu]
+    return cu.title(), "#71717a"
+
+
+def _normalize_stock_product(
+    raw: dict[str, Any],
+    base_origin: str = "",
+    shared_state: dict[str, Any] | None = None,
+    company_key: str = "agencia",
+) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
     name = str(raw.get("name") or raw.get("nombre") or raw.get("producto") or "").strip()
@@ -1359,13 +1410,66 @@ def _normalize_stock_product(raw: dict[str, Any], base_origin: str = "") -> dict
         stock_val = max(0, int(round(float(raw.get("stock") if raw.get("stock") is not None else (raw.get("cantidad") or 0)))))
     except Exception:
         stock_val = 0
+
+    vmap = shared_state.get("product_variants") if isinstance(shared_state, dict) else {}
+    vinfo = vmap.get(pid) if isinstance(vmap, dict) and isinstance(vmap.get(pid), dict) else {}
+
+    model_code = str(vinfo.get("modelCode") or "").strip()
+    model_name = str(vinfo.get("modelName") or "").strip()
+    color_code = str(vinfo.get("colorCode") or "").strip().upper()
+    color_name = str(vinfo.get("colorName") or "").strip()
+    color_hex = str(vinfo.get("colorHex") or "").strip()
+    size = str(vinfo.get("size") or raw.get("size") or raw.get("talla") or "").strip()
+
+    # Fallback para formato BACKSTER: BK-FA-001-NEG-M o "Falda Plisada · Negro · M"
+    if " · " in name:
+        nparts = [x.strip() for x in name.split(" · ") if x.strip()]
+        if not model_name and nparts:
+            model_name = nparts[0]
+        if not color_name and len(nparts) >= 2:
+            color_name = nparts[1]
+        if not size and len(nparts) >= 3:
+            size = nparts[2]
+
+    id_parts = pid.split("-")
+    if pid.upper().startswith("BK-") and len(id_parts) >= 5:
+        if not model_code:
+            model_code = "-".join(id_parts[:3])
+        if not color_code:
+            color_code = id_parts[3].upper()
+        if not size:
+            size = id_parts[4].upper()
+
+    if color_code and (not color_name or not color_hex):
+        rn, rh = _resolve_color_meta(color_code, shared_state)
+        if not color_name:
+            color_name = rn
+        if not color_hex:
+            color_hex = rh
+    elif color_name and not color_hex:
+        for _, (pn, ph) in BK_COLOR_PALETTE.items():
+            if pn.lower() == color_name.lower():
+                color_hex = ph
+                break
+
+    if not model_code:
+        model_code = pid
+    if not model_name:
+        model_name = name
+
+    default_min = 3 if company_key == "backster" else 5
+    try:
+        min_stock = max(0, int(vinfo["minStock"])) if vinfo.get("minStock") not in (None, "") else default_min
+    except Exception:
+        min_stock = default_min
+
     if stock_val <= 0:
         status, status_label = "out", "Agotado"
-    elif stock_val <= 5:
+    elif stock_val <= min_stock:
         status, status_label = "low", "Bajo"
     else:
         status, status_label = "ok", "En stock"
-    words = [w for w in re.split(r"\s+", name) if w]
+    words = [w for w in re.split(r"\s+", model_name) if w]
     initial = (words[0][0] + (words[1][0] if len(words) > 1 else (words[0][1] if len(words[0]) > 1 else ""))).upper() if words else "PR"
     img_raw = str(raw.get("image_url") or raw.get("imagen") or "").strip()
     img_out = ""
@@ -1377,7 +1481,14 @@ def _normalize_stock_product(raw: dict[str, Any], base_origin: str = "") -> dict
         "id": pid[:40],
         "barcode": barcode[:32],
         "name": name[:80],
+        "model_code": model_code[:40],
+        "model_name": model_name[:80],
         "category": category[:40],
+        "color_code": color_code[:16],
+        "color_name": color_name[:32],
+        "color_hex": color_hex[:16],
+        "size": size[:16],
+        "min_stock": min_stock,
         "stock": stock_val,
         "status": status,
         "status_label": status_label,
@@ -1413,15 +1524,20 @@ def _candidate_unified_stock_bases(comps: list[dict[str, Any]]) -> list[str]:
         b = b.strip().rstrip("/")
         if b and b.startswith(("http://", "https://")) and b not in bases:
             bases.append(b)
+    for c in comps:
+        u = str(c.get("stock_api_url") or "").strip()
+        if u and "{ip}" not in u:
+            orig = _origin_of_url(u)
+            if orig:
+                _add(orig)
     if stock_working_base:
         _add(stock_working_base)
     for c in comps:
-        for field_name in ("stock_api_url", "api_url"):
-            u = str(c.get(field_name) or "").strip()
-            if u and "{ip}" not in u:
-                orig = _origin_of_url(u)
-                if orig:
-                    _add(orig)
+        u = str(c.get("api_url") or "").strip()
+        if u and "{ip}" not in u:
+            orig = _origin_of_url(u)
+            if orig:
+                _add(orig)
     _add("http://127.0.0.1:7878")
     for ip in get_lan_ips():
         _add(f"http://{ip}:7878")
@@ -1459,6 +1575,7 @@ async def _refresh_company_stock_once(force_broadcast: bool = False) -> bool:
         raw_prods: list[dict[str, Any]] | None = None
         used_base = ""
         api_key = str(unified_comps[0].get("api_key") or "")
+        prev_base = stock_working_base
         for base in bases:
             target_url = f"{base}/api/productos"
             try:
@@ -1473,7 +1590,7 @@ async def _refresh_company_stock_once(force_broadcast: bool = False) -> bool:
         if raw_prods is not None:
             any_ok = True
             now_mono = time.monotonic()
-            if (now_mono - stock_shared_ts) >= 15.0 or not stock_shared_state:
+            if (used_base != prev_base) or (now_mono - stock_shared_ts) >= 15.0 or not stock_shared_state:
                 try:
                     sh = await asyncio.to_thread(_fetch_external_pnl_sync, f"{used_base}/api/state/shared", api_key, 1.2)
                     if isinstance(sh, dict):
@@ -1484,10 +1601,10 @@ async def _refresh_company_stock_once(force_broadcast: bool = False) -> bool:
 
             buckets: dict[str, list[dict[str, Any]]] = {"agencia": [], "backster": []}
             for rp in raw_prods:
-                norm = _normalize_stock_product(rp, used_base)
+                comp_key = _classify_stock_company(rp, stock_shared_state)
+                norm = _normalize_stock_product(rp, used_base, stock_shared_state, comp_key)
                 if not norm:
                     continue
-                comp_key = _classify_stock_company(rp, stock_shared_state)
                 buckets.setdefault(comp_key, []).append(norm)
 
             now_ts = time.time()
@@ -1526,7 +1643,8 @@ async def _refresh_company_stock_once(force_broadcast: bool = False) -> bool:
         try:
             raw_json = await asyncio.to_thread(_fetch_external_pnl_sync, s_url, api_key, 2.0)
             orig = _origin_of_url(s_url)
-            items = [n for n in (_normalize_stock_product(rp, orig) for rp in _extract_products_list(raw_json)) if n]
+            ckey = "backster" if "backster" in cid.lower() else "agencia"
+            items = [n for n in (_normalize_stock_product(rp, orig, stock_shared_state, ckey) for rp in _extract_products_list(raw_json)) if n]
             stock_company_cache[cid] = {
                 "products": items,
                 "source": "live",
@@ -1552,6 +1670,53 @@ async def _refresh_company_stock_once(force_broadcast: bool = False) -> bool:
     return any_ok
 
 
+def _group_variant_rows(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    order: list[tuple[str, str]] = []
+    for p in items:
+        mcode = str(p.get("model_code") or p.get("id") or "")
+        mname = str(p.get("model_name") or p.get("name") or mcode)
+        cname = str(p.get("color_name") or "Único")
+        chex = str(p.get("color_hex") or "#71717a")
+        sz = str(p.get("size") or "Única")
+        key = (mcode.upper(), cname.lower())
+        if key not in groups:
+            groups[key] = {
+                "code": mcode,
+                "name": mname,
+                "category": str(p.get("category") or "General"),
+                "initial": str(p.get("initial") or "PR"),
+                "image_url": str(p.get("image_url") or ""),
+                "color_name": cname,
+                "color_hex": chex,
+                "sizes": [],
+                "total_stock": 0,
+            }
+            order.append(key)
+        g = groups[key]
+        stk = int(p.get("stock") or 0)
+        g["sizes"].append({"size": sz, "stock": stk, "status": str(p.get("status") or "ok")})
+        g["total_stock"] += stk
+        if not g["image_url"] and p.get("image_url"):
+            g["image_url"] = str(p.get("image_url") or "")
+
+    out: list[dict[str, Any]] = []
+    for k in order:
+        g = groups[k]
+        g["sizes"].sort(key=lambda x: _size_sort_key(str(x.get("size") or "")))
+        tot = int(g["total_stock"])
+        if tot <= 0:
+            st, lbl = "out", "Agotado"
+        elif any(x["status"] in ("low", "out") for x in g["sizes"]):
+            st, lbl = "low", "Bajo"
+        else:
+            st, lbl = "ok", "En stock"
+        g["status"] = st
+        g["status_label"] = lbl
+        out.append(g)
+    return out
+
+
 def _build_company_boards() -> list[dict[str, Any]]:
     """Construye las 2 pantallas de empresa como tableros de STOCK en tiempo real (sin PnL, sin graficas, sin precios)."""
     comps_cfg = pnl_api_config.get("companies") or _default_pnl_companies()
@@ -1565,12 +1730,16 @@ def _build_company_boards() -> list[dict[str, Any]]:
         cached = stock_company_cache.get(cid) or {}
         items = list(cached.get("products") or [])
         source = str(cached.get("source") or ("live" if items else "waiting"))
-        boards.append({
+        is_variants = ("backster" in cid.lower() or "backster" in cname.lower()) or any(
+            bool(p.get("size")) or bool(p.get("color_name")) for p in items
+        )
+        board: dict[str, Any] = {
             "screen_id": f"company:{cid}",
             "company_id": cid,
             "board_type": "stock",
+            "has_variants": is_variants,
             "name": cname,
-            "subtitle": "Stock en tiempo real",
+            "subtitle": "Stock por tallas y color" if is_variants else "Stock en tiempo real",
             "source": source,
             "updated_at": now_str,
             "total_products": len(items),
@@ -1579,7 +1748,10 @@ def _build_company_boards() -> list[dict[str, Any]]:
             "low_stock_count": sum(1 for p in items if p.get("status") == "low"),
             "out_stock_count": sum(1 for p in items if p.get("status") == "out"),
             "products": items,
-        })
+        }
+        if is_variants:
+            board["variant_groups"] = _group_variant_rows(items)
+        boards.append(board)
     return boards
 
 
