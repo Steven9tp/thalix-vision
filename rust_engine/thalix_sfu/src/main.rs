@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use audiopus::coder::Encoder as OpusEncoder;
@@ -31,6 +31,7 @@ use webrtc::interceptor::registry::Registry;
 use webrtc::media::Sample;
 use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
+use webrtc::peer_connection::RTCPeerConnection;
 use webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecCapability;
 use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
 use webrtc::track::track_local::TrackLocal;
@@ -48,12 +49,12 @@ struct Channel {
     video_track: Arc<TrackLocalStaticSample>,
     audio_track: Arc<TrackLocalStaticSample>,
     active: AtomicBool,
-    session_id: AtomicU64,
     video_frames: AtomicU64,
     video_bytes: AtomicU64,
     audio_frames: AtomicU64,
     cmd_tx: Mutex<Option<mpsc::UnboundedSender<WsOut>>>,
     last_keyframe: Mutex<Option<Bytes>>,
+    peers: Mutex<Vec<Weak<RTCPeerConnection>>>,
 }
 
 impl Channel {
@@ -78,12 +79,30 @@ impl Channel {
             video_track,
             audio_track,
             active: AtomicBool::new(false),
-            session_id: AtomicU64::new(0),
             video_frames: AtomicU64::new(0),
             video_bytes: AtomicU64::new(0),
             audio_frames: AtomicU64::new(0),
             cmd_tx: Mutex::new(None),
             last_keyframe: Mutex::new(None),
+            peers: Mutex::new(Vec::new()),
+        }
+    }
+
+    async fn add_peer(&self, peer: &Arc<RTCPeerConnection>) {
+        let mut list = self.peers.lock().await;
+        list.retain(|w| w.strong_count() > 0);
+        list.push(Arc::downgrade(peer));
+    }
+
+    async fn close_all_peers(&self) {
+        let weak_list: Vec<Weak<RTCPeerConnection>> = {
+            let mut list = self.peers.lock().await;
+            std::mem::take(&mut *list)
+        };
+        for w in weak_list {
+            if let Some(p) = w.upgrade() {
+                let _ = p.close().await;
+            }
         }
     }
 
@@ -289,6 +308,7 @@ async fn subscribe_handler(
     };
 
     let peer = Arc::new(peer);
+    channel.add_peer(&peer).await;
     let Ok(video_sender) = peer
         .add_track(Arc::clone(&channel.video_track) as Arc<dyn TrackLocal + Send + Sync>)
         .await
@@ -341,6 +361,16 @@ async fn subscribe_handler(
                 RTCIceConnectionState::Failed | RTCIceConnectionState::Closed
             ) {
                 let _ = p.close().await;
+            } else if matches!(st, RTCIceConnectionState::Disconnected) {
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(4)).await;
+                    if matches!(
+                        p.ice_connection_state(),
+                        RTCIceConnectionState::Disconnected | RTCIceConnectionState::Failed
+                    ) {
+                        let _ = p.close().await;
+                    }
+                });
             }
         })
     }));
@@ -432,13 +462,19 @@ async fn handle_ingest_ws(socket: WebSocket, pc_id: String, state: Arc<AppState>
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<WsOut>();
 
-    let channel = state.get_or_create_channel(&pc_id).await;
-    let my_sid = channel.session_id.fetch_add(1, Ordering::AcqRel) + 1;
+    // Fresh Channel per ingest session (fresh RTP sequencer/packetizer, zero stale bindings or SPS/PPS)
+    let channel = Arc::new(Channel::new(&pc_id));
     {
         *channel.cmd_tx.lock().await = Some(cmd_tx.clone());
     }
-    // Wait until the first real H.264 frame arrives before marking channel active in /publishers
-    channel.active.store(false, Ordering::Release);
+    let old_channel = {
+        let mut map = state.channels.write().await;
+        map.insert(pc_id.clone(), Arc::clone(&channel))
+    };
+    if let Some(old) = old_channel {
+        old.active.store(false, Ordering::Release);
+        old.close_all_peers().await;
+    }
 
     // Sync audio state & request immediate keyframe for any already-subscribed TVs/Admins
     let audio_on = state.audio_pc_id.read().await.as_deref() == Some(pc_id.as_str());
@@ -534,9 +570,15 @@ async fn handle_ingest_ws(socket: WebSocket, pc_id: String, state: Arc<AppState>
     }
 
     writer_task.abort();
-    if channel.session_id.load(Ordering::Acquire) == my_sid {
-        channel.active.store(false, Ordering::Release);
-        *channel.cmd_tx.lock().await = None;
+    channel.active.store(false, Ordering::Release);
+    *channel.cmd_tx.lock().await = None;
+    *channel.last_keyframe.lock().await = None;
+    channel.close_all_peers().await;
+    let mut map = state.channels.write().await;
+    if let Some(existing) = map.get(&pc_id) {
+        if Arc::ptr_eq(existing, &channel) {
+            map.remove(&pc_id);
+        }
     }
 }
 

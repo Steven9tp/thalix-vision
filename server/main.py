@@ -415,6 +415,8 @@ tv_config: dict[str, Any] = _load_json(
         "focus_pinned": False,
         "only_online": False,
         "audio_pc_id": None,
+        "screen_order": [],
+        "show_company_screens": True,
         "tv_overrides": {},
         "auto_return_seconds": TV_AUTO_RETURN_SECONDS,
         "tv_code": "",
@@ -425,6 +427,10 @@ if not isinstance(tv_config, dict):
 tv_config.setdefault("fit_mode", "contain")
 tv_config.setdefault("focus_pinned", False)
 tv_config.setdefault("only_online", False)
+tv_config.setdefault("screen_order", [])
+if not isinstance(tv_config.get("screen_order"), list):
+    tv_config["screen_order"] = []
+tv_config.setdefault("show_company_screens", True)
 tv_config["audio_pc_id"] = None
 if not isinstance(tv_config.get("tv_overrides"), dict):
     tv_config["tv_overrides"] = {}
@@ -1124,6 +1130,9 @@ async def _refresh_external_pnl_once(force_broadcast: bool = False) -> bool:
             pnl_last_fingerprints[pc.pc_id] = fp
             await broadcast_to_tvs({"type": "pc_status", "pc": pc_dict})
             await broadcast_to_masters({"type": "pc_status", "pc": pc_dict})
+    boards_payload = {"type": "company_boards", "company_boards": _build_company_boards()}
+    await broadcast_to_tvs(boards_payload)
+    await broadcast_to_masters(boards_payload)
     return not bool(pnl_company_errors)
 
 
@@ -1233,6 +1242,84 @@ def _build_pc_pnl(pc: "PCState") -> dict[str, Any]:
         "series": primary["series"],
         "companies": companies_out,
     }
+
+
+company_prev_ranks: dict[str, dict[str, int]] = {}
+
+
+def _build_company_boards() -> list[dict[str, Any]]:
+    """Construye los tableros de ranking por empresa (solo PnL% y grafica, nunca dinero)."""
+    comps_cfg = pnl_api_config.get("companies") or _default_pnl_companies()
+    accepted_pcs = [p for p in pcs.values() if p.status == "accepted"]
+    now_str = time.strftime("%H:%M:%S")
+    months_es = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"]
+    lt = time.localtime()
+    date_label = f"{lt.tm_mday:02d} {months_es[max(0, min(11, lt.tm_mon - 1))]}"
+
+    boards: list[dict[str, Any]] = []
+    for comp in comps_cfg:
+        cid = str(comp.get("id") or "").strip()
+        cname = str(comp.get("name") or cid or "Empresa").strip()
+        if not cid:
+            continue
+        rows: list[dict[str, Any]] = []
+        for pc in accepted_pcs:
+            pnl = _build_pc_pnl(pc)
+            comp_entry = None
+            for c_item in (pnl.get("companies") or []):
+                if str(c_item.get("name") or "").strip().lower() == cname.lower():
+                    comp_entry = c_item
+                    break
+            if comp_entry is None:
+                comp_entry = _neutral_company_pnl(cname, source="empty")
+            series = [float(x) for x in (comp_entry.get("series") or [])[-20:]]
+            delta = round(float(comp_entry.get("delta_pct") or 0.0), 1)
+            is_neu = bool(comp_entry.get("neutral")) or len(series) < 2
+            peak = round(max(series), 1) if series else delta
+            words = [w for w in re.split(r"\s+", (pc.name or pc.pc_id).strip()) if w]
+            initials = (words[0][0] + (words[1][0] if len(words) > 1 else (words[0][1] if len(words[0]) > 1 else ""))).upper() if words else "TV"
+            rows.append({
+                "pc_id": pc.pc_id,
+                "name": pc.name,
+                "worker_user": pc.worker_user or pc.hostname or pc.pc_id,
+                "initial": initials[:2],
+                "online": bool(pc.online),
+                "delta_pct": delta,
+                "peak_pct": peak,
+                "points_count": len(series),
+                "series": [] if is_neu else series,
+                "status": str(comp_entry.get("status") or ("pos" if delta > 0 else ("neg" if delta < 0 else "neu"))),
+                "neutral": is_neu,
+                "tendencia": str(comp_entry.get("tendencia") or "estable"),
+            })
+
+        rows.sort(key=lambda r: (0 if not r["neutral"] else 1, -r["delta_pct"], 0 if r["online"] else 1, r["name"].lower()))
+        prev_map = company_prev_ranks.get(cid, {})
+        next_map: dict[str, int] = {}
+        for idx, row in enumerate(rows, start=1):
+            row["rank"] = idx
+            prev_r = prev_map.get(row["pc_id"], idx)
+            row["prev_rank"] = prev_r
+            row["rank_delta"] = prev_r - idx
+            next_map[row["pc_id"]] = idx
+        company_prev_ranks[cid] = next_map
+
+        active_deltas = [r["delta_pct"] for r in rows if not r["neutral"]]
+        avg_delta = round(sum(active_deltas) / len(active_deltas), 1) if active_deltas else 0.0
+        boards.append({
+            "screen_id": f"company:{cid}",
+            "company_id": cid,
+            "name": cname,
+            "subtitle": "Rendimiento en tiempo real · PnL",
+            "updated_at": now_str,
+            "date_label": date_label,
+            "total_workers": len(rows),
+            "active_workers": sum(1 for r in rows if r["online"]),
+            "avg_delta_pct": avg_delta,
+            "has_live_data": len(active_deltas) > 0,
+            "rows": rows,
+        })
+    return boards
 
 
 _sfu_pub_cache: tuple[float, set[str]] = (0.0, set())
@@ -1653,6 +1740,8 @@ async def _apply_tv_config(
     only_online: bool | None = None,
     audio_pc_id: str | None = None,
     update_audio: bool = False,
+    screen_order: list[str] | None = None,
+    show_company_screens: bool | None = None,
 ) -> None:
     tgt = (target_tv_id or "all").strip() or "all"
     if hidden_pcs is not None:
@@ -1661,6 +1750,10 @@ async def _apply_tv_config(
         tv_config["fit_mode"] = fit_mode
     if only_online is not None:
         tv_config["only_online"] = bool(only_online)
+    if screen_order is not None:
+        tv_config["screen_order"] = list(dict.fromkeys([str(x).strip() for x in screen_order if str(x).strip()]))
+    if show_company_screens is not None:
+        tv_config["show_company_screens"] = bool(show_company_screens)
     if update_audio:
         tv_config["audio_pc_id"] = (audio_pc_id or "").strip().lower() or None
         await _sync_agent_audio_state()
@@ -1833,6 +1926,8 @@ class TVConfigRequest(BaseModel):
     target_tv_id: str = "all"
     only_online: bool | None = None
     audio_pc_id: str | None = None
+    screen_order: list[str] | None = None
+    show_company_screens: bool | None = None
 
 
 class MobileRegisterRequest(BaseModel):
@@ -2089,7 +2184,10 @@ async def api_info(request: Request) -> JSONResponse:
 async def api_pcs(request: Request) -> JSONResponse:
     require_session(request, {"admin"})
     return JSONResponse(
-        {"pcs": [p.to_public_dict(include_frame=False) for p in pcs.values()]}
+        {
+            "pcs": [p.to_public_dict(include_frame=False) for p in pcs.values()],
+            "company_boards": _build_company_boards(),
+        }
     )
 
 
@@ -2535,6 +2633,8 @@ async def api_update_tv_config(payload: TVConfigRequest, request: Request) -> JS
         only_online=payload.only_online,
         audio_pc_id=payload.audio_pc_id,
         update_audio=("audio_pc_id" in payload.model_fields_set),
+        screen_order=payload.screen_order,
+        show_company_screens=payload.show_company_screens,
     )
     return JSONResponse({"ok": True, "tv_config": tv_config, "tvs": _build_tvs_summary()})
 
@@ -3178,6 +3278,7 @@ async def ws_tv(websocket: WebSocket) -> None:
             "paired": True,
             "tv_id": tv_id,
             "pcs": [p.to_public_dict(include_frame=False) for p in accepted_pcs],
+            "company_boards": _build_company_boards(),
             "tv_config": tv_config,
         }
         viewer.enqueue_control(json.dumps(init_payload))
@@ -3232,6 +3333,7 @@ async def ws_master(websocket: WebSocket) -> None:
         init_payload = {
             "type": "init",
             "pcs": [p.to_public_dict(include_frame=False) for p in all_pcs_list],
+            "company_boards": _build_company_boards(),
             "tv_connected": len(tv_clients),
             "tv_config": tv_config,
             "tvs": _build_tvs_summary(),

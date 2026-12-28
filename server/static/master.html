@@ -267,6 +267,9 @@
             <button id="btn-toolbar-pick" type="button" class="btn-mini btn-slate">
               Elegir PCs: Todas
             </button>
+            <button id="btn-toolbar-order" type="button" class="btn-mini btn-slate">
+              Ordenar pantallas
+            </button>
             <button id="btn-toolbar-reset-pick" type="button" class="btn-mini btn-amber" style="display: none;">
               Ver todas
             </button>
@@ -802,6 +805,27 @@
     </div>
   </div>
 
+  <!-- MODAL ORDENAR PANTALLAS -->
+  <div id="order-modal" class="modal-backdrop" style="display: none;">
+    <div class="modal-card" style="max-width: 520px;">
+      <div class="modal-header">
+        <span class="modal-title">Ordenar pantallas (TV y Panel)</span>
+        <button id="btn-order-close" class="btn-mini btn-slate" type="button">Cerrar</button>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0 12px;border-bottom:1px solid #e4e4e7;">
+        <label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;font-weight:700;cursor:pointer;">
+          <input id="order-show-companies" type="checkbox" checked style="width:16px;height:16px;accent-color:#111111;" />
+          Mostrar pantallas de empresas
+        </label>
+        <button id="btn-order-reset" type="button" class="btn-mini btn-slate">Empresas primero</button>
+      </div>
+      <div id="order-list" class="sidebar-list" style="max-height: 360px; margin: 10px 0;"></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;padding-top:8px;border-top:1px solid #e4e4e7;">
+        <button id="btn-order-save" type="button" class="btn-action btn-cyan">Guardar orden</button>
+      </div>
+    </div>
+  </div>
+
   <style>
     .pc-screen-wrap video.webrtc-video {
       position: absolute;
@@ -816,8 +840,13 @@
     .pc-screen-wrap.webrtc-active video.webrtc-video { display: block; }
     .pc-screen-wrap.webrtc-active img,
     .pc-screen-wrap.webrtc-active .pc-placeholder { display: none !important; }
+    .pc-card.company-board-card .pc-screen-wrap {
+      background: #ffffff;
+      cursor: default;
+    }
   </style>
-  <script src="/static/webrtc_client.js?v=4"></script>
-  <script src="/static/master.js?v=24"></script>
+  <script src="/static/company_board.js?v=1"></script>
+  <script src="/static/webrtc_client.js?v=5"></script>
+  <script src="/static/master.js?v=25"></script>
 </body>
 </html>

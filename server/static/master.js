@@ -1769,6 +1769,9 @@ function connectWebSocket() {
     const msg = JSON.parse(event.data);
     if (msg.type === "init") {
       if (msg.tv_config) tvConfig = msg.tv_config;
+      if (Array.isArray(msg.company_boards)) {
+        window.__thalixCompanyBoards = msg.company_boards;
+      }
       if (Array.isArray(msg.tvs)) {
         pairedTvs = msg.tvs;
         syncTvTargetSelectors();
@@ -1776,11 +1779,16 @@ function connectWebSocket() {
       }
       if (typeof msg.tv_connected === "number") updateTvStatusUI(msg.tv_connected);
       if (Array.isArray(msg.pcs)) msg.pcs.forEach(handlePcUpdate);
+      if (typeof renderCompanyBoardCards === "function") renderCompanyBoardCards();
       updateCount();
       renderEqManagementList();
       refreshAllCardButtons();
+    } else if (msg.type === "company_boards" && Array.isArray(msg.company_boards)) {
+      window.__thalixCompanyBoards = msg.company_boards;
+      if (typeof renderCompanyBoardCards === "function") renderCompanyBoardCards();
     } else if (msg.type === "tv_status") {
       if (msg.tv_config) tvConfig = msg.tv_config;
+      if (typeof renderCompanyBoardCards === "function") renderCompanyBoardCards();
       if (Array.isArray(msg.tvs)) {
         pairedTvs = msg.tvs;
         syncTvTargetSelectors();
@@ -1815,6 +1823,185 @@ function connectWebSocket() {
     setTimeout(connectWebSocket, 2500);
   };
 }
+
+// ===== PANTALLAS DE EMPRESA Y ORDEN PERSONALIZADO =====
+window.__thalixCompanyBoards = window.__thalixCompanyBoards || [];
+const companyCardMap = new Map();
+
+function applyGridScreenOrder() {
+  if (!gridEl || !window.ThalixBoards) return;
+  const boards = Array.isArray(window.__thalixCompanyBoards) ? window.__thalixCompanyBoards : [];
+  const pcsList = Array.from(pcMap.values()).map((e) => e.data);
+  const ordered = window.ThalixBoards.orderScreens(boards, pcsList, tvConfig);
+  ordered.forEach((item) => {
+    const el = item.kind === "company" ? companyCardMap.get(item.id) : (pcMap.get(item.id) && pcMap.get(item.id).card);
+    if (el) gridEl.appendChild(el);
+  });
+}
+
+function renderCompanyBoardCards() {
+  if (!gridEl || !window.ThalixBoards) return;
+  const showCompanies = tvConfig.show_company_screens !== false;
+  const boards = showCompanies && Array.isArray(window.__thalixCompanyBoards) ? window.__thalixCompanyBoards : [];
+  const activeIds = new Set(boards.map((b) => b.screen_id));
+  for (const [id, el] of companyCardMap.entries()) {
+    if (!activeIds.has(id)) {
+      el.remove();
+      companyCardMap.delete(id);
+    }
+  }
+  boards.forEach((b) => {
+    let card = companyCardMap.get(b.screen_id);
+    if (!card) {
+      card = document.createElement("article");
+      card.className = "pc-card online company-board-card";
+      card.dataset.screenId = b.screen_id;
+      card.innerHTML = `
+        <div class="pc-screen-wrap" style="min-height:200px;"></div>
+        <div class="pc-footer">
+          <div class="pc-name-wrap">
+            <span class="dot dot-green"></span>
+            <span class="pc-name"></span>
+            <span class="pc-meta">Empresa</span>
+          </div>
+          <span class="status-badge online">En vivo</span>
+        </div>
+        <div class="pc-actions">
+          <button type="button" class="btn-mini btn-slate" data-cb-pin>Fijar TV</button>
+          <button type="button" class="btn-mini btn-slate" data-cb-focus>15s</button>
+          <button type="button" class="btn-mini btn-slate" data-cb-hide>Ocultar</button>
+        </div>
+      `;
+      card.querySelector("[data-cb-pin]").addEventListener("click", () => {
+        const isPinned = tvConfig.mode === "focus" && tvConfig.focused_pc_id === b.screen_id && Boolean(tvConfig.focus_pinned);
+        setTvConfig({
+          mode: isPinned ? "grid" : "focus",
+          focused_pc_id: isPinned ? null : b.screen_id,
+          pinned: !isPinned,
+          target_tv_id: getSelectedTvTarget(),
+        });
+      });
+      card.querySelector("[data-cb-focus]").addEventListener("click", () => {
+        setTvConfig({
+          mode: "focus",
+          focused_pc_id: b.screen_id,
+          pinned: false,
+          target_tv_id: getSelectedTvTarget(),
+        });
+      });
+      card.querySelector("[data-cb-hide]").addEventListener("click", () => {
+        const curHidden = new Set(tvConfig.hidden_pcs || []);
+        if (curHidden.has(b.screen_id)) curHidden.delete(b.screen_id);
+        else curHidden.add(b.screen_id);
+        setTvConfig({ hidden_pcs: Array.from(curHidden) });
+      });
+      companyCardMap.set(b.screen_id, card);
+      gridEl.appendChild(card);
+    }
+    const wrap = card.querySelector(".pc-screen-wrap");
+    if (wrap) wrap.innerHTML = window.ThalixBoards.renderBoardHtml(b, true);
+    const nameEl = card.querySelector(".pc-name");
+    if (nameEl) nameEl.textContent = b.name;
+    const isPinned = tvConfig.mode === "focus" && tvConfig.focused_pc_id === b.screen_id && Boolean(tvConfig.focus_pinned);
+    const isHidden = (tvConfig.hidden_pcs || []).includes(b.screen_id);
+    const pinBtn = card.querySelector("[data-cb-pin]");
+    if (pinBtn) {
+      pinBtn.textContent = isPinned ? "Fijada" : "Fijar TV";
+      pinBtn.className = isPinned ? "btn-mini btn-cyan" : "btn-mini btn-slate";
+    }
+    const hideBtn = card.querySelector("[data-cb-hide]");
+    if (hideBtn) {
+      hideBtn.textContent = isHidden ? "Oculta" : "Ocultar";
+      hideBtn.className = isHidden ? "btn-mini btn-cyan" : "btn-mini btn-slate";
+    }
+  });
+  const emptyEl = document.getElementById("master-empty");
+  if (emptyEl && (companyCardMap.size > 0 || pcMap.size > 0)) {
+    emptyEl.style.display = "none";
+  }
+  applyGridScreenOrder();
+}
+
+let draftOrderIds = [];
+function openOrderModal() {
+  const modal = document.getElementById("order-modal");
+  const chk = document.getElementById("order-show-companies");
+  if (!modal) return;
+  if (chk) chk.checked = tvConfig.show_company_screens !== false;
+  const boards = Array.isArray(window.__thalixCompanyBoards) ? window.__thalixCompanyBoards : [];
+  const pcsList = Array.from(allPcStore.values()).filter((p) => p.status === "accepted");
+  const ordered = window.ThalixBoards
+    ? window.ThalixBoards.orderScreens(boards, pcsList, { ...tvConfig, show_company_screens: true })
+    : [];
+  draftOrderIds = ordered.map((x) => ({ id: x.id, name: x.name, kind: x.kind }));
+  renderOrderModalList();
+  modal.style.display = "flex";
+}
+
+function renderOrderModalList() {
+  const listEl = document.getElementById("order-list");
+  if (!listEl) return;
+  listEl.innerHTML = draftOrderIds
+    .map(
+      (item, idx) => `
+      <div class="sidebar-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <span style="font-weight:800;min-width:20px;color:#52525b;">${idx + 1}</span>
+          <span style="font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(item.name)}</span>
+          <span style="font-size:0.7rem;padding:2px 7px;border-radius:999px;background:#f4f4f5;color:#52525b;font-weight:700;">${item.kind === "company" ? "Empresa" : "Equipo"}</span>
+        </div>
+        <div style="display:flex;gap:4px;">
+          <button type="button" class="btn-mini btn-slate" data-ord-up="${idx}" ${idx === 0 ? "disabled" : ""}>↑</button>
+          <button type="button" class="btn-mini btn-slate" data-ord-dn="${idx}" ${idx === draftOrderIds.length - 1 ? "disabled" : ""}>↓</button>
+        </div>
+      </div>`
+    )
+    .join("");
+  listEl.querySelectorAll("[data-ord-up]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const i = Number(b.dataset.ordUp);
+      if (i > 0) {
+        const tmp = draftOrderIds[i - 1];
+        draftOrderIds[i - 1] = draftOrderIds[i];
+        draftOrderIds[i] = tmp;
+        renderOrderModalList();
+      }
+    })
+  );
+  listEl.querySelectorAll("[data-ord-dn]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const i = Number(b.dataset.ordDn);
+      if (i < draftOrderIds.length - 1) {
+        const tmp = draftOrderIds[i + 1];
+        draftOrderIds[i + 1] = draftOrderIds[i];
+        draftOrderIds[i] = tmp;
+        renderOrderModalList();
+      }
+    })
+  );
+}
+
+document.getElementById("btn-toolbar-order")?.addEventListener("click", openOrderModal);
+document.getElementById("btn-order-close")?.addEventListener("click", () => {
+  const m = document.getElementById("order-modal");
+  if (m) m.style.display = "none";
+});
+document.getElementById("btn-order-reset")?.addEventListener("click", () => {
+  const comps = draftOrderIds.filter((x) => x.kind === "company");
+  const rest = draftOrderIds.filter((x) => x.kind !== "company");
+  draftOrderIds = [...comps, ...rest];
+  renderOrderModalList();
+});
+document.getElementById("btn-order-save")?.addEventListener("click", async () => {
+  const chk = document.getElementById("order-show-companies");
+  await setTvConfig({
+    screen_order: draftOrderIds.map((x) => x.id),
+    show_company_screens: chk ? chk.checked : true,
+  });
+  const m = document.getElementById("order-modal");
+  if (m) m.style.display = "none";
+  renderCompanyBoardCards();
+});
 
 // ====== MODALES ======
 function bindBackdropClose(modalEl) {

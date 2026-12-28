@@ -30,6 +30,8 @@
   const PINNED_SAFETY_SEC = 600; // 10 min de seguridad si se olvida fijada
 
   const pcMap = new Map();
+  let companyBoards = [];
+  let companyMap = new Map();
   let tvConfig = {
     mode: "grid",
     focused_pc_id: null,
@@ -39,6 +41,8 @@
     focus_pinned: false,
     only_online: false,
     audio_pc_id: null,
+    screen_order: [],
+    show_company_screens: true,
     tv_overrides: {},
     auto_return_seconds: 15,
   };
@@ -178,13 +182,35 @@
   function getAllowedPcs() {
     const hiddenSet = new Set(tvConfig.hidden_pcs || []);
     const keyPcFilter = Array.isArray(tvSession.pc_ids) && tvSession.pc_ids.length > 0 ? new Set(tvSession.pc_ids) : null;
-    return Array.from(pcMap.values()).filter((p) => {
+    const pcsAllowed = Array.from(pcMap.values()).filter((p) => {
       if (p.status !== "accepted") return false;
       if (tvConfig.only_online && !p.online) return false;
       if (hiddenSet.has(p.pc_id)) return false;
       if (keyPcFilter && !keyPcFilter.has(p.pc_id)) return false;
       return true;
     });
+    const visibleBoards = (companyBoards || []).filter((b) => !hiddenSet.has(b.screen_id));
+    if (window.ThalixBoards && typeof window.ThalixBoards.orderScreens === "function") {
+      return window.ThalixBoards.orderScreens(visibleBoards, pcsAllowed, tvConfig).map((item) =>
+        item.kind === "company"
+          ? { pc_id: item.id, name: item.name, _isCompany: true, board: item.board, online: true, status: "accepted" }
+          : item.pc
+      );
+    }
+    return pcsAllowed;
+  }
+
+  function hasScreenId(id) {
+    return Boolean(id && (pcMap.has(id) || companyMap.has(id)));
+  }
+
+  function getScreenById(id) {
+    if (!id) return null;
+    if (companyMap.has(id)) {
+      const b = companyMap.get(id);
+      return { pc_id: b.screen_id, name: b.name, _isCompany: true, board: b, online: true, status: "accepted" };
+    }
+    return pcMap.get(id) || null;
   }
 
   function getActiveFocus() {
@@ -192,7 +218,7 @@
     const overrides = tvConfig.tv_overrides || {};
     const ov = myTvId && overrides[myTvId] ? overrides[myTvId] : null;
     if (ov) {
-      if (ov.mode === "focus" && ov.focused_pc_id && pcMap.has(ov.focused_pc_id)) {
+      if (ov.mode === "focus" && ov.focused_pc_id && hasScreenId(ov.focused_pc_id)) {
         return {
           pcId: ov.focused_pc_id,
           until: ov.focus_pinned ? null : Number(ov.focus_until || 0),
@@ -202,7 +228,7 @@
         };
       }
       // ov.mode === "grid": esta TV fue soltada explícitamente del enfoque global
-    } else if (tvConfig.mode === "focus" && tvConfig.focused_pc_id && pcMap.has(tvConfig.focused_pc_id)) {
+    } else if (tvConfig.mode === "focus" && tvConfig.focused_pc_id && hasScreenId(tvConfig.focused_pc_id)) {
       return {
         pcId: tvConfig.focused_pc_id,
         until: tvConfig.focus_pinned ? null : Number(tvConfig.focus_until || 0),
@@ -211,7 +237,7 @@
         adminPinned: Boolean(tvConfig.focus_pinned),
       };
     }
-    if (localFocus.pcId && (localFocus.pinned || localFocus.until > Date.now() / 1000) && pcMap.has(localFocus.pcId)) {
+    if (localFocus.pcId && (localFocus.pinned || localFocus.until > Date.now() / 1000) && hasScreenId(localFocus.pcId)) {
       return { pcId: localFocus.pcId, until: localFocus.pinned ? null : localFocus.until, totalSec: localFocus.totalSec, pinned: localFocus.pinned, adminPinned: false };
     }
     return null;
@@ -275,7 +301,8 @@
     const allowed = getAllowedPcs();
     const activeFocus = getActiveFocus();
     if (activeFocus) {
-      return { items: [pcMap.get(activeFocus.pcId)], totalPages: 1, isFocus: true, all: allowed };
+      const fItem = getScreenById(activeFocus.pcId);
+      if (fItem) return { items: [fItem], totalPages: 1, isFocus: true, all: allowed };
     }
     const perView = Number(tvSession.screens_per_view || 0);
     if (perView <= 0 || allowed.length <= perView) {
@@ -306,21 +333,33 @@
   function updateTileMetaInPlace(pc) {
     const tile = gridEl.querySelector(`.tv-tile[data-pc-id="${CSS.escape(pc.pc_id)}"]`);
     if (!tile) return false;
+    if (pc._isCompany) {
+      const isFocus = Boolean(getActiveFocus());
+      if (window.ThalixBoards) {
+        tile.innerHTML = window.ThalixBoards.renderBoardHtml(pc.board, !isFocus);
+      }
+      return true;
+    }
     const dot = tile.querySelector(".dot");
     if (dot) dot.className = `dot ${pc.online ? "dot-green" : "dot-red"}`;
     const nameSpan = tile.querySelector(".tv-tile-name");
     if (nameSpan) nameSpan.textContent = pc.name;
+    const ph = tile.querySelector(".tv-tile-ph");
+    if (ph) {
+      ph.textContent = pc.online ? "Esperando imagen…" : "Sin conexión";
+      ph.hidden = Boolean(pc.frame) || Boolean(window.ThalixWebRTC && window.ThalixWebRTC.isConnected(pc.pc_id));
+    }
     const pnlBox = tile.querySelector(".tv-pnl-box");
     if (pnlBox) pnlBox.innerHTML = buildDualPnlHtml(pc.pnl);
     if (window.ThalixWebRTC) {
       if (pc.online && pc.webrtc_ready) {
-        if (!window.ThalixWebRTC.isConnected(pc.pc_id)) {
+        if (!window.ThalixWebRTC.hasPeer(pc.pc_id)) {
           const vid = tile.querySelector("video.webrtc-video");
           if (vid) {
             window.ThalixWebRTC.attach(pc.pc_id, vid, tvConfig.audio_pc_id === pc.pc_id && !tvLocalMuted);
           }
         }
-      } else {
+      } else if (!pc.online) {
         window.ThalixWebRTC.detach(pc.pc_id);
       }
     }
@@ -377,54 +416,61 @@
     gridEl.innerHTML = "";
     visible.forEach((pc, idx) => {
       const tile = document.createElement("div");
-      tile.className = "tv-tile";
+      tile.className = pc._isCompany ? "tv-tile tv-tile-company" : "tv-tile";
       tile.dataset.pcId = pc.pc_id;
 
-      const img = document.createElement("img");
-      img.dataset.pcId = pc.pc_id;
-      img.alt = pc.name;
-      if (pc.frame) {
-        img.src = frameDataUrl(pc.frame, pc.frame_format);
+      if (pc._isCompany) {
+        if (window.ThalixBoards) {
+          tile.innerHTML = window.ThalixBoards.renderBoardHtml(pc.board, !isFocus);
+        }
       } else {
-        img.style.display = "none";
+        const img = document.createElement("img");
+        img.dataset.pcId = pc.pc_id;
+        img.alt = pc.name;
+        if (pc.frame) {
+          img.src = frameDataUrl(pc.frame, pc.frame_format);
+        } else {
+          img.style.display = "none";
+        }
+        tile.appendChild(img);
+
+        const vid = document.createElement("video");
+        vid.className = "webrtc-video";
+        vid.autoplay = true;
+        vid.playsInline = true;
+        vid.muted = !(tvConfig.audio_pc_id === pc.pc_id && !tvLocalMuted);
+        tile.appendChild(vid);
+        if (pc.webrtc_ready && window.ThalixWebRTC) {
+          window.ThalixWebRTC.attach(pc.pc_id, vid, tvConfig.audio_pc_id === pc.pc_id && !tvLocalMuted);
+        }
+
+        const ph = document.createElement("div");
+        ph.className = "tv-tile-ph";
+        ph.textContent = pc.online ? "Esperando imagen…" : "Sin conexión";
+        ph.hidden = Boolean(pc.frame);
+        tile.appendChild(ph);
+
+        const bar = document.createElement("div");
+        bar.className = "tv-tile-bar";
+
+        const nameWrap = document.createElement("div");
+        nameWrap.className = "tv-tile-name-wrap";
+        const dot = document.createElement("span");
+        dot.className = `dot ${pc.online ? "dot-green" : "dot-red"}`;
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "tv-tile-name";
+        nameSpan.textContent = pc.name;
+        nameWrap.append(dot, nameSpan);
+        bar.appendChild(nameWrap);
+
+        const pnlBox = document.createElement("div");
+        pnlBox.className = "tv-pnl-box";
+        pnlBox.innerHTML = buildDualPnlHtml(pc.pnl);
+        bar.appendChild(pnlBox);
+
+        tile.appendChild(bar);
       }
-      tile.appendChild(img);
 
-      const vid = document.createElement("video");
-      vid.className = "webrtc-video";
-      vid.autoplay = true;
-      vid.playsInline = true;
-      vid.muted = !(tvConfig.audio_pc_id === pc.pc_id && !tvLocalMuted);
-      tile.appendChild(vid);
-      if (pc.webrtc_ready && window.ThalixWebRTC) {
-        window.ThalixWebRTC.attach(pc.pc_id, vid, tvConfig.audio_pc_id === pc.pc_id && !tvLocalMuted);
-      }
-
-      const ph = document.createElement("div");
-      ph.className = "tv-tile-ph";
-      ph.textContent = pc.online ? "Esperando imagen…" : "Sin conexión";
-      ph.hidden = Boolean(pc.frame);
-      tile.appendChild(ph);
-
-      const bar = document.createElement("div");
-      bar.className = "tv-tile-bar";
-
-      const nameWrap = document.createElement("div");
-      nameWrap.className = "tv-tile-name-wrap";
-      const dot = document.createElement("span");
-      dot.className = `dot ${pc.online ? "dot-green" : "dot-red"}`;
-      const nameSpan = document.createElement("span");
-      nameSpan.className = "tv-tile-name";
-      nameSpan.textContent = pc.name;
-      nameWrap.append(dot, nameSpan);
-      bar.appendChild(nameWrap);
-
-      const pnlBox = document.createElement("div");
-      pnlBox.className = "tv-pnl-box";
-      pnlBox.innerHTML = buildDualPnlHtml(pc.pnl);
-      bar.appendChild(pnlBox);
-
-      tile.appendChild(bar);
       tile.addEventListener("click", () => {
         topBarFocused = false;
         selectedIdx = idx;
@@ -980,10 +1026,18 @@
         if (msg.tv_id) tvSession.tv_id = msg.tv_id;
         pcMap.clear();
         (msg.pcs || []).forEach((p) => pcMap.set(p.pc_id, p));
+        if (Array.isArray(msg.company_boards)) {
+          companyBoards = msg.company_boards;
+          companyMap = new Map(companyBoards.map((b) => [b.screen_id, b]));
+        }
         if (msg.tv_config) tvConfig = Object.assign(tvConfig, msg.tv_config);
         syncDrawerUI();
         renderGrid(true);
         updateFocusCountdown();
+      } else if (msg.type === "company_boards" && Array.isArray(msg.company_boards)) {
+        companyBoards = msg.company_boards;
+        companyMap = new Map(companyBoards.map((b) => [b.screen_id, b]));
+        renderGrid(false);
       } else if (msg.type === "pc_status" && msg.pc) {
         const prev = pcMap.get(msg.pc.pc_id);
         const merged = Object.assign({}, prev || {}, msg.pc);

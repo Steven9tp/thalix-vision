@@ -619,6 +619,9 @@
       if (msg.type === "init") {
         pcs.clear();
         (msg.pcs || []).forEach((p) => pcs.set(p.pc_id, p));
+        if (Array.isArray(msg.company_boards)) {
+          window.__thalixMobCompanyBoards = msg.company_boards;
+        }
         if (msg.tv_config) tvConfig = msg.tv_config;
         if (Array.isArray(msg.tvs)) {
           pairedTvs = msg.tvs;
@@ -628,6 +631,9 @@
         renderPendingMobile();
         renderScreens();
         renderDevices();
+      } else if (msg.type === "company_boards" && Array.isArray(msg.company_boards)) {
+        window.__thalixMobCompanyBoards = msg.company_boards;
+        renderScreens();
       } else if (msg.type === "tv_status") {
         if (msg.tv_config) tvConfig = msg.tv_config;
         if (Array.isArray(msg.tvs)) {
@@ -860,13 +866,30 @@
     const admPill = document.getElementById("mob-adm-pill");
     if (admPill) admPill.textContent = `${onlineAll.length} activa(s)`;
     const baseList = onlyOn ? onlineAll : acceptedAll;
-    const list = baseList.filter((p) => !admSearchQuery || `${p.name || ""} ${p.worker_user || ""} ${p.ip || ""}`.toLowerCase().includes(admSearchQuery));
-    if (list.length === 0) {
+    const filteredPcs = baseList.filter((p) => !admSearchQuery || `${p.name || ""} ${p.worker_user || ""} ${p.ip || ""}`.toLowerCase().includes(admSearchQuery));
+    const boards = Array.isArray(window.__thalixMobCompanyBoards) ? window.__thalixMobCompanyBoards : [];
+    const orderedItems = window.ThalixBoards
+      ? window.ThalixBoards.orderScreens(boards, filteredPcs, tvConfig)
+      : filteredPcs.map((p) => ({ id: p.pc_id, kind: "pc", pc: p, name: p.name }));
+    if (orderedItems.length === 0) {
       el.innerHTML = `<div class="mob-card" style="grid-column:1/-1;text-align:center;color:var(--muted);">${onlyOn ? "Ninguna pantalla activa" : "Sin equipos aceptados"}</div>`;
       return;
     }
     const overrides = tvConfig.tv_overrides || {};
-    el.innerHTML = list.map((p) => {
+    el.innerHTML = orderedItems.map((item) => {
+      if (item.kind === "company") {
+        const b = item.board;
+        const isFija = tvConfig.mode === "focus" && tvConfig.focused_pc_id === b.screen_id && Boolean(tvConfig.focus_pinned);
+        return `
+        <div class="mob-screen-card" style="grid-column:1/-1;background:#ffffff;border:1px solid var(--border);border-radius:16px;overflow:hidden;">
+          <div style="max-height:240px;overflow:hidden;">${window.ThalixBoards.renderBoardHtml(b, true)}</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-top:1px solid #f4f4f5;">
+            <span style="font-size:0.78rem;font-weight:800;">${escapeHtml(b.name)}</span>
+            <button type="button" class="mob-filter-pill ${isFija ? "active" : ""}" data-cb-pin="${escapeHtml(b.screen_id)}">${isFija ? "Fijada TV" : "Fijar TV"}</button>
+          </div>
+        </div>`;
+      }
+      const p = item.pc;
       const globalPinned = tvConfig.mode === "focus" && tvConfig.focused_pc_id === p.pc_id && Boolean(tvConfig.focus_pinned);
       const anyTvPinned = Object.values(overrides).some((ov) => ov && ov.mode === "focus" && ov.focused_pc_id === p.pc_id && Boolean(ov.focus_pinned));
       const isFija = globalPinned || anyTvPinned;
@@ -887,11 +910,23 @@
     }).join("");
 
     el.querySelectorAll("[data-open-detail]").forEach((t) => t.addEventListener("click", () => openDetailSheet(t.dataset.openDetail)));
+    el.querySelectorAll("[data-cb-pin]").forEach((btn) => btn.addEventListener("click", async () => {
+      const sid = btn.dataset.cbPin;
+      const isPinned = tvConfig.mode === "focus" && tvConfig.focused_pc_id === sid && Boolean(tvConfig.focus_pinned);
+      try {
+        const res = await api("/api/tv/config", {
+          method: "POST",
+          body: JSON.stringify({ mode: isPinned ? "grid" : "focus", focused_pc_id: isPinned ? null : sid, pinned: !isPinned }),
+        });
+        if (res.tv_config) tvConfig = res.tv_config;
+        renderScreens();
+      } catch (_) {}
+    }));
     if (window.ThalixWebRTC) {
       const rtcIds = [];
       el.querySelectorAll("video[data-webrtc-id]").forEach((v) => {
         const pid = v.getAttribute("data-webrtc-id");
-        const pcObj = pid && pcsMap.get(pid);
+        const pcObj = pid && pcs.get(pid);
         if (pcObj && pcObj.online && pcObj.webrtc_ready) {
           rtcIds.push(pid);
           window.ThalixWebRTC.attach(pid, v, false);

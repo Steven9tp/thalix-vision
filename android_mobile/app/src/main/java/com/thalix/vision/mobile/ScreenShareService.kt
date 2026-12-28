@@ -54,6 +54,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -88,7 +89,9 @@ class ScreenShareService : Service() {
     }
 
     private var mediaProjection: MediaProjection? = null
+    private var projCallback: MediaProjection.Callback? = null
     private var virtualDisplay: VirtualDisplay? = null
+    private val sessionGen = AtomicLong(0L)
     private var imageReader: ImageReader? = null
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
@@ -114,6 +117,7 @@ class ScreenShareService : Service() {
     private var audioRecord: AudioRecord? = null
     private var audioThread: Thread? = null
     @Volatile private var audioStreaming: Boolean = false
+    @Volatile private var audioUsingSfu: Boolean = false
     private var lastFrameAt: Long = 0L
     private var captureWidth: Int = 540
     private var captureHeight: Int = 960
@@ -309,6 +313,7 @@ class ScreenShareService : Service() {
 
     private fun startProjectionAndStream(resultCode: Int, resultData: Intent) {
         stopSharing()
+        val gen = sessionGen.incrementAndGet()
         isRunning = true
         notifyState("connecting", true)
 
@@ -328,12 +333,16 @@ class ScreenShareService : Service() {
         captureThread = HandlerThread("ThalixScreenCapture").also { it.start() }
         captureHandler = Handler(captureThread!!.looper)
 
-        mediaProjection?.registerCallback(object : MediaProjection.Callback() {
+        val cb = object : MediaProjection.Callback() {
             override fun onStop() {
-                stopSharing()
-                stopSelf()
+                if (sessionGen.get() == gen) {
+                    stopSharing()
+                    stopSelf()
+                }
             }
-        }, captureHandler)
+        }
+        projCallback = cb
+        mediaProjection?.registerCallback(cb, captureHandler)
 
         displayManager = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
         displayListener = object : DisplayManager.DisplayListener {
@@ -458,6 +467,7 @@ class ScreenShareService : Service() {
 
     private fun connectWebSocket() {
         if (!isRunning || serverIp.isBlank()) return
+        val gen = sessionGen.get()
         val client = OkHttpClient.Builder()
             .pingInterval(15, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -466,6 +476,10 @@ class ScreenShareService : Service() {
         val req = Request.Builder().url("ws://$serverIp:$serverPort/ws/agent").build()
         webSocket = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (sessionGen.get() != gen) {
+                    try { webSocket.close(1000, "stale") } catch (_: Exception) {}
+                    return
+                }
                 val savedTok = getSharedPreferences("thalix_mobile_prefs", MODE_PRIVATE)
                     .getString("device_token_$pcId", "")
                     .orEmpty()
@@ -484,6 +498,7 @@ class ScreenShareService : Service() {
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (sessionGen.get() != gen) return
                 try {
                     val obj = JSONObject(text)
                     val mtype = obj.optString("type")
@@ -502,19 +517,20 @@ class ScreenShareService : Service() {
                             if (sp > 0) {
                                 sfuPort = sp
                                 sfuToken = stoken
-                                captureHandler?.post { startH264SfuStream() }
+                                captureHandler?.post { if (sessionGen.get() == gen) startH264SfuStream() }
                             } else {
-                                captureHandler?.post { startJpegFallback() }
+                                captureHandler?.post { if (sessionGen.get() == gen) startJpegFallback() }
                             }
                         } else {
-                            captureHandler?.post { stopH264SfuStream() }
+                            captureHandler?.post { if (sessionGen.get() == gen) stopH264SfuStream() }
                         }
                         if (st == "rejected" || st == "token_required") {
                             stopSharing()
                             stopSelf()
                         }
                     } else if (mtype == "audio_control") {
-                        if (!h264Active) {
+                        // When SFU is active (sfuPort > 0), SFU owns 48kHz Opus audio directly
+                        if (sfuPort <= 0 && !h264Active) {
                             if (obj.optBoolean("enabled", false)) {
                                 startAudioCapture(false)
                             } else {
@@ -527,18 +543,24 @@ class ScreenShareService : Service() {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                this@ScreenShareService.webSocket = null
+                if (sessionGen.get() != gen) return
+                if (this@ScreenShareService.webSocket === webSocket) {
+                    this@ScreenShareService.webSocket = null
+                }
                 if (isRunning) {
                     notifyState("reconnecting", true)
-                    captureHandler?.postDelayed({ if (isRunning) connectWebSocket() }, 2500L)
+                    captureHandler?.postDelayed({ if (isRunning && sessionGen.get() == gen) connectWebSocket() }, 2500L)
                 }
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                this@ScreenShareService.webSocket = null
+                if (sessionGen.get() != gen) return
+                if (this@ScreenShareService.webSocket === webSocket) {
+                    this@ScreenShareService.webSocket = null
+                }
                 if (isRunning && code != 4403) {
                     notifyState("reconnecting", true)
-                    captureHandler?.postDelayed({ if (isRunning) connectWebSocket() }, 2500L)
+                    captureHandler?.postDelayed({ if (isRunning && sessionGen.get() == gen) connectWebSocket() }, 2500L)
                 }
             }
         })
@@ -798,13 +820,18 @@ class ScreenShareService : Service() {
 
     @SuppressLint("MissingPermission")
     private fun startAudioCapture(useSfuBinary: Boolean = false) {
-        if (audioStreaming || !isRunning) return
+        if (!isRunning) return
+        if (audioStreaming) {
+            if (audioUsingSfu == useSfuBinary) return
+            stopAudioCapture()
+        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         val mp = mediaProjection ?: return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             return
         }
         try {
+            audioUsingSfu = useSfuBinary
             val config = AudioPlaybackCaptureConfiguration.Builder(mp)
                 .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
                 .addMatchingUsage(AudioAttributes.USAGE_GAME)
@@ -890,6 +917,7 @@ class ScreenShareService : Service() {
     }
 
     private fun stopSharing() {
+        sessionGen.incrementAndGet()
         isRunning = false
         sfuPort = 0
         sfuToken = ""
@@ -911,6 +939,8 @@ class ScreenShareService : Service() {
         virtualDisplay = null
         try { imageReader?.close() } catch (_: Exception) {}
         imageReader = null
+        try { projCallback?.let { mediaProjection?.unregisterCallback(it) } } catch (_: Exception) {}
+        projCallback = null
         try { mediaProjection?.stop() } catch (_: Exception) {}
         mediaProjection = null
         try { captureThread?.quitSafely() } catch (_: Exception) {}

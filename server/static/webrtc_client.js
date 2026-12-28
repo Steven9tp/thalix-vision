@@ -142,7 +142,7 @@
       if (!cur || cur.pc !== pc) return;
       const st = pc.iceConnectionState;
       if (st === "failed" || st === "disconnected" || st === "closed") {
-        scheduleRetry(pcId, 2200);
+        scheduleRetry(pcId, 800);
       }
     };
 
@@ -237,6 +237,10 @@
     isConnected(pcId) {
       const entry = peers.get(pcId);
       return Boolean(entry && entry.connected);
+    },
+
+    hasPeer(pcId) {
+      return peers.has(pcId);
     },
 
     detach(pcId) {
