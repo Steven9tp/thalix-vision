@@ -4,7 +4,9 @@ Gestiona equipos (conectados y sin servicio), roles, sesiones y proyección en T
 """
 
 import asyncio
+import base64
 import hashlib
+import io
 import hmac
 import json
 import os
@@ -21,7 +23,7 @@ from typing import Any
 
 from fastapi import Cookie, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -40,7 +42,7 @@ from auth import AuthManager  # noqa: E402
 try:
     from version import APP_VERSION  # noqa: E402
 except Exception:
-    APP_VERSION = "7.2.0"
+    APP_VERSION = "7.2.1"
 
 GITHUB_REPO = os.environ.get("THALIX_GITHUB_REPO", "Steven9tp/thalix-vision").strip() or "Steven9tp/thalix-vision"
 _gh_release_cache: dict[str, Any] = {"ts": 0.0, "data": None}
@@ -1527,6 +1529,44 @@ def _resolve_color_meta(code: str, shared_state: dict[str, Any] | None) -> tuple
     return cu.title(), "#71717a"
 
 
+stock_data_images: dict[str, tuple[str, bytes]] = {}
+
+
+def _store_stock_data_image(data_uri: str) -> str:
+    try:
+        header, b64_part = data_uri.split(";base64,", 1)
+        mime = header[5:].strip().lower() if header.startswith("data:") else "image/jpeg"
+        if mime not in {"image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"}:
+            mime = "image/jpeg"
+        img_id = hashlib.sha1(data_uri.encode("utf-8")).hexdigest()[:16]
+        if img_id not in stock_data_images:
+            raw_bytes = base64.b64decode(b64_part, validate=False)
+            if not raw_bytes:
+                return ""
+            out_mime = "image/jpeg" if mime == "image/jpg" else mime
+            out_bytes = raw_bytes
+            try:
+                from PIL import Image as _PilImg
+                im = _PilImg.open(io.BytesIO(raw_bytes))
+                if im.width > 160 or im.height > 160:
+                    im.thumbnail((160, 160))
+                    if im.mode not in ("RGB", "L"):
+                        im = im.convert("RGB")
+                    buf = io.BytesIO()
+                    im.save(buf, format="JPEG", quality=82, optimize=True)
+                    out_bytes = buf.getvalue()
+                    out_mime = "image/jpeg"
+            except Exception:
+                pass
+            if len(stock_data_images) >= 500:
+                oldest = next(iter(stock_data_images))
+                stock_data_images.pop(oldest, None)
+            stock_data_images[img_id] = (out_mime, out_bytes)
+        return f"/api/stock/thumb/{img_id}"
+    except Exception:
+        return ""
+
+
 def _normalize_stock_product(
     raw: dict[str, Any],
     base_origin: str = "",
@@ -1610,12 +1650,22 @@ def _normalize_stock_product(
         status, status_label = "ok", "En stock"
     words = [w for w in re.split(r"\s+", model_name) if w]
     initial = (words[0][0] + (words[1][0] if len(words) > 1 else (words[0][1] if len(words[0]) > 1 else ""))).upper() if words else "PR"
-    img_raw = str(raw.get("image_url") or raw.get("imagen") or "").strip()
+    img_raw = str(
+        raw.get("image_url")
+        or raw.get("imagen")
+        or raw.get("image")
+        or raw.get("photo")
+        or raw.get("foto")
+        or raw.get("thumbnail")
+        or ""
+    ).strip()
     img_out = ""
     if img_raw.startswith(("http://", "https://")):
         img_out = f"/api/stock/image?src={urllib.parse.quote(img_raw, safe='')}"
     elif img_raw.startswith("/") and base_origin:
         img_out = f"/api/stock/image?src={urllib.parse.quote(base_origin.rstrip('/') + img_raw, safe='')}"
+    elif img_raw.startswith("data:image/") and ";base64," in img_raw:
+        img_out = _store_stock_data_image(img_raw)
     return {
         "id": pid[:40],
         "barcode": barcode[:32],
@@ -3639,6 +3689,19 @@ async def api_set_my_pnl_apis(payload: SelfPnlApisRequest, request: Request) -> 
         "apis": clean_apis,
         "pnl": _build_pc_pnl(cur_st) if cur_st else None,
     })
+
+
+@app.get("/api/stock/thumb/{img_id}")
+async def api_stock_thumb(img_id: str) -> Response:
+    entry = stock_data_images.get(img_id.strip())
+    if not entry:
+        raise HTTPException(status_code=404, detail="Miniatura no disponible.")
+    mime, data = entry
+    return Response(
+        content=data,
+        media_type=mime,
+        headers={"Cache-Control": "public, max-age=86400, immutable"},
+    )
 
 
 @app.post("/api/stock/test")

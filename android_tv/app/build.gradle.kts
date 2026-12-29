@@ -11,8 +11,8 @@ android {
         applicationId = "com.thalix.vision.tv"
         minSdk = 23
         targetSdk = 34
-        versionCode = 17
-        versionName = "7.2.0"
+        versionCode = 18
+        versionName = "7.2.1"
     }
 
     buildTypes {

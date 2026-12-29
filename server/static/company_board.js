@@ -287,6 +287,11 @@
       .cb-cols-head.cb-cols-var {
         grid-template-columns: minmax(68px, 90px) minmax(0, 1.15fr) minmax(74px, 92px) minmax(0, 1.35fr) 60px 72px;
       }
+      .cb-cols-head span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
       .cb-compact .cb-cols-head {
         grid-template-columns: minmax(62px, 86px) minmax(0, 1fr) 54px 66px;
         padding: 5px 8px 3px;
@@ -356,17 +361,17 @@
         text-overflow: ellipsis;
       }
       .cb-thumb, .cb-thumb-fb {
-        width: 22px;
-        height: 22px;
-        border-radius: 6px;
+        width: 28px;
+        height: 28px;
+        border-radius: 7px;
         flex-shrink: 0;
         object-fit: cover;
         background: #e4e4e7;
         border: 1px solid #d4d4d8;
       }
       .cb-compact .cb-thumb, .cb-compact .cb-thumb-fb {
-        width: 18px;
-        height: 18px;
+        width: 22px;
+        height: 22px;
         border-radius: 5px;
         font-size: 0.56rem;
       }

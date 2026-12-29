@@ -163,7 +163,7 @@ if str(APP_ROOT) not in sys.path:
 try:
     from version import APP_VERSION  # noqa: E402
 except Exception:
-    APP_VERSION = "7.2.0"
+    APP_VERSION = "7.2.1"
 
 GITHUB_REPO = os.environ.get("THALIX_GITHUB_REPO", "Steven9tp/thalix-vision").strip() or "Steven9tp/thalix-vision"
 _gh_pc_cache: dict[str, Any] = {"ts": 0.0, "data": None}
