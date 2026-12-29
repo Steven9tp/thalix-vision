@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Thalix Vision — Modo Invitado</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100dvh;
+      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      background: #0a0a0c;
+      color: #ffffff;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    [hidden] { display: none !important; }
+    .card {
+      width: min(460px, 100%);
+      background: #141418;
+      border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 22px;
+      padding: 24px 22px;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.6);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand img { width: 32px; height: 32px; object-fit: contain; }
+    .brand span { font-weight: 800; font-size: 1.05rem; letter-spacing: -0.02em; }
+    .badge {
+      margin-left: auto;
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(255,255,255,0.1);
+      color: #e4e4e7;
+    }
+    h1 { font-size: 1.35rem; font-weight: 800; letter-spacing: -0.02em; }
+    label { display: block; font-size: 0.72rem; font-weight: 700; color: #a1a1aa; text-transform: uppercase; margin-bottom: 5px; }
+    input[type="text"], input[type="tel"] {
+      width: 100%;
+      padding: 13px 14px;
+      border-radius: 12px;
+      border: 1px solid rgba(255,255,255,0.15);
+      background: rgba(255,255,255,0.06);
+      color: #ffffff;
+      font-size: 0.96rem;
+      outline: none;
+    }
+    input:focus { border-color: #ffffff; }
+    .btn-white {
+      width: 100%;
+      padding: 13px 16px;
+      border-radius: 999px;
+      border: 0;
+      background: #ffffff;
+      color: #111111;
+      font-size: 0.95rem;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .btn-white:disabled { opacity: 0.5; }
+    .btn-ghost {
+      width: 100%;
+      padding: 12px 14px;
+      border-radius: 999px;
+      border: 1px solid rgba(255,255,255,0.18);
+      background: rgba(255,255,255,0.05);
+      color: #ffffff;
+      font-size: 0.88rem;
+      font-weight: 700;
+      cursor: pointer;
+      text-align: center;
+      text-decoration: none;
+      display: inline-block;
+    }
+    .btn-danger {
+      width: 100%;
+      padding: 11px 14px;
+      border-radius: 999px;
+      border: 1px solid rgba(248,113,113,0.45);
+      background: rgba(239,68,68,0.14);
+      color: #fca5a5;
+      font-size: 0.88rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .msg { font-size: 0.82rem; font-weight: 600; color: #fca5a5; min-height: 18px; text-align: center; }
+    .msg.ok { color: #86efac; }
+    .preview-box {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #000000;
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1px solid rgba(255,255,255,0.12);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .preview-box canvas { width: 100%; height: 100%; object-fit: contain; }
+    .https-tip {
+      background: rgba(255,255,255,0.06);
+      border: 1px solid rgba(255,255,255,0.14);
+      border-radius: 12px;
+      padding: 10px 12px;
+      font-size: 0.8rem;
+      color: #d4d4d8;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+  <section class="card" id="step-join">
+    <div class="brand">
+      <img src="/static/thalix-logo.png" alt="Thalix Vision" />
+      <span>Thalix Vision</span>
+      <span class="badge">Sin instalar app</span>
+    </div>
+    <h1>Proyectar como Invitado</h1>
+    <form id="join-form" style="display:flex;flex-direction:column;gap:12px;">
+      <div>
+        <label for="g-name">Tu nombre</label>
+        <input id="g-name" type="text" placeholder="Ej. Carlos / Laptop Ventas" required />
+      </div>
+      <div>
+        <label for="g-pin">PIN de 4 dígitos</label>
+        <input id="g-pin" type="tel" inputmode="numeric" maxlength="4" placeholder="0000" required />
+      </div>
+      <div id="join-msg" class="msg"></div>
+      <button type="submit" id="btn-join" class="btn-white">Conectar a TV</button>
+    </form>
+  </section>
+
+  <section class="card" id="step-cast" hidden>
+    <div class="brand">
+      <img src="/static/thalix-logo.png" alt="Thalix Vision" />
+      <span id="cast-title">Invitado</span>
+      <span id="cast-status" class="badge">Listo</span>
+    </div>
+
+    <div id="https-banner" class="https-tip" hidden>
+      <span>Para compartir pantalla o cámara en red local, abre el enlace seguro HTTPS.</span>
+      <a id="btn-go-https" class="btn-white" style="text-align:center;text-decoration:none;padding:9px 12px;font-size:0.84rem;" href="#">Cambiar a modo seguro (HTTPS)</a>
+    </div>
+
+    <div class="preview-box">
+      <canvas id="cast-canvas" width="1280" height="720"></canvas>
+    </div>
+
+    <div id="cast-msg" class="msg ok">Elige qué deseas proyectar en la TV</div>
+
+    <button type="button" id="btn-share-screen" class="btn-white" hidden>Compartir pantalla (+ audio)</button>
+
+    <div class="row-2">
+      <button type="button" id="btn-share-media" class="btn-ghost">Fotos / Videos</button>
+      <button type="button" id="btn-share-cam" class="btn-ghost">Cámara en vivo</button>
+    </div>
+    <input id="media-file-input" type="file" accept="image/*,video/*" multiple hidden />
+
+    <div id="slide-controls" class="row-2" hidden>
+      <button type="button" id="btn-prev-slide" class="btn-ghost">Anterior</button>
+      <button type="button" id="btn-next-slide" class="btn-ghost">Siguiente</button>
+    </div>
+
+    <button type="button" id="btn-flip-cam" class="btn-ghost" hidden>Cambiar cámara</button>
+    <button type="button" id="btn-stop-cast" class="btn-danger" hidden>Detener proyección</button>
+
+    <a id="btn-dl-apk" class="btn-ghost" href="/api/update/download/mobile" hidden style="font-size:0.8rem;opacity:0.88;">
+      ¿Proyectar otras apps del celular? Descargar App Android
+    </a>
+
+    <button type="button" id="btn-exit-guest" class="btn-ghost" style="opacity:0.75;">Salir</button>
+  </section>
+
+  <video id="src-video" autoplay playsinline muted style="display:none;"></video>
+
+  <script>
+    const qs = new URLSearchParams(window.location.search);
+    if (qs.get("pin")) document.getElementById("g-pin").value = qs.get("pin").slice(0, 4);
+
+    const isMobileUA = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "");
+    const isAndroidUA = /Android/i.test(navigator.userAgent || "");
+    const canDisplayMedia = Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === "function");
+
+    const stepJoin = document.getElementById("step-join");
+    const stepCast = document.getElementById("step-cast");
+    const joinMsg = document.getElementById("join-msg");
+    const castMsg = document.getElementById("cast-msg");
+    const castStatus = document.getElementById("cast-status");
+    const canvas = document.getElementById("cast-canvas");
+    const ctx = canvas.getContext("2d");
+    const srcVideo = document.getElementById("src-video");
+
+    let guestPcId = "";
+    let guestToken = "";
+    let guestName = "";
+    let ws = null;
+    let stream = null;
+    let frameTimer = null;
+    let facingMode = "environment";
+    let slideImages = [];
+    let slideIdx = 0;
+
+    function setCastMsg(txt, ok = true) {
+      castMsg.textContent = txt;
+      castMsg.className = ok ? "msg ok" : "msg";
+    }
+
+    async function checkHttpsBanner() {
+      const isLocal = location.hostname === "localhost" || location.hostname === "127.0.0.1";
+      if (location.protocol === "http:" && !isLocal) {
+        try {
+          const r = await fetch("/api/guest/info");
+          const d = await r.json();
+          const hp = d.https_port || 8443;
+          const target = `https://${location.hostname}:${hp}${location.pathname}${location.search}`;
+          document.getElementById("btn-go-https").href = target;
+          document.getElementById("https-banner").hidden = false;
+        } catch (_) {}
+      }
+    }
+    checkHttpsBanner();
+
+    function connectGuestWs() {
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(`${proto}//${location.host}/ws/agent`);
+      ws.onopen = () => {
+        ws.send(JSON.stringify({
+          type: "register",
+          pc_id: guestPcId,
+          name: guestName,
+          hostname: guestPcId,
+          device_type: isMobileUA ? "mobile" : "pc",
+          device_token: guestToken,
+          resolution: "1280x720",
+        }));
+        castStatus.textContent = "Conectado";
+      };
+      ws.onclose = () => {
+        castStatus.textContent = "Desconectado";
+      };
+    }
+
+    function pushCanvasFrame(quality = 0.78) {
+      if (!ws || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > 450000) return;
+      const dataUrl = canvas.toDataURL("image/jpeg", quality);
+      const b64 = dataUrl.split(",")[1];
+      if (b64) {
+        ws.send(JSON.stringify({ type: "frame", data: b64, format: "jpeg", timestamp: Date.now() / 1000 }));
+      }
+    }
+
+    function stopMedia() {
+      if (frameTimer) { clearInterval(frameTimer); frameTimer = null; }
+      if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+      srcVideo.srcObject = null;
+      srcVideo.src = "";
+      slideImages = [];
+      document.getElementById("slide-controls").hidden = true;
+      document.getElementById("btn-flip-cam").hidden = true;
+      document.getElementById("btn-stop-cast").hidden = true;
+      castStatus.textContent = "Conectado";
+      setCastMsg("Proyección detenida", true);
+    }
+
+    function startVideoPump(fps = 16) {
+      if (frameTimer) clearInterval(frameTimer);
+      document.getElementById("btn-stop-cast").hidden = false;
+      castStatus.textContent = "En vivo";
+      frameTimer = setInterval(() => {
+        if (srcVideo.videoWidth <= 0 || srcVideo.videoHeight <= 0) return;
+        const vw = srcVideo.videoWidth, vh = srcVideo.videoHeight;
+        const scale = Math.min(1280 / vw, 720 / vh, 1);
+        const tw = Math.round(vw * scale), th = Math.round(vh * scale);
+        if (canvas.width !== tw || canvas.height !== th) {
+          canvas.width = tw;
+          canvas.height = th;
+        }
+        ctx.drawImage(srcVideo, 0, 0, tw, th);
+        pushCanvasFrame(0.76);
+      }, Math.round(1000 / fps));
+    }
+
+    document.getElementById("join-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      joinMsg.textContent = "";
+      const btn = document.getElementById("btn-join");
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/guest/join", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: document.getElementById("g-name").value.trim(),
+            pin: document.getElementById("g-pin").value.trim(),
+            device_kind: isMobileUA ? "mobile" : "laptop",
+          }),
+        });
+        const d = await res.json();
+        if (!res.ok) {
+          joinMsg.textContent = d.detail || "No se pudo conectar.";
+          btn.disabled = false;
+          return;
+        }
+        guestPcId = d.pc_id;
+        guestToken = d.device_token;
+        guestName = d.name;
+        document.getElementById("cast-title").textContent = guestName;
+        if (canDisplayMedia && !isMobileUA) document.getElementById("btn-share-screen").hidden = false;
+        if (isAndroidUA) document.getElementById("btn-dl-apk").hidden = false;
+        stepJoin.hidden = true;
+        stepCast.hidden = false;
+        connectGuestWs();
+      } catch (_) {
+        joinMsg.textContent = "Error de conexión con la PC Madre.";
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("btn-share-screen").addEventListener("click", async () => {
+      stopMedia();
+      try {
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: { width: { ideal: 1280 }, frameRate: { ideal: 20 } },
+          audio: true,
+        });
+        srcVideo.srcObject = stream;
+        await srcVideo.play();
+        stream.getVideoTracks()[0].onended = () => stopMedia();
+        setCastMsg("Compartiendo pantalla en la TV", true);
+        startVideoPump(18);
+      } catch (err) {
+        setCastMsg("Permiso denegado o requiere HTTPS (:8443).", false);
+      }
+    });
+
+    async function startCamera() {
+      stopMedia();
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false,
+        });
+        srcVideo.srcObject = stream;
+        await srcVideo.play();
+        document.getElementById("btn-flip-cam").hidden = false;
+        setCastMsg("Cámara en vivo en la TV", true);
+        startVideoPump(16);
+      } catch (_) {
+        setCastMsg("No se pudo abrir la cámara (requiere HTTPS :8443).", false);
+      }
+    }
+
+    document.getElementById("btn-share-cam").addEventListener("click", startCamera);
+    document.getElementById("btn-flip-cam").addEventListener("click", () => {
+      facingMode = facingMode === "environment" ? "user" : "environment";
+      startCamera();
+    });
+
+    const mediaInput = document.getElementById("media-file-input");
+    document.getElementById("btn-share-media").addEventListener("click", () => {
+      mediaInput.value = "";
+      mediaInput.click();
+    });
+
+    function showSlide(i) {
+      if (!slideImages.length) return;
+      slideIdx = (i + slideImages.length) % slideImages.length;
+      const img = slideImages[slideIdx];
+      canvas.width = 1280;
+      canvas.height = 720;
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, 1280, 720);
+      const scale = Math.min(1280 / img.width, 720 / img.height);
+      const w = img.width * scale, h = img.height * scale;
+      ctx.drawImage(img, (1280 - w) / 2, (720 - h) / 2, w, h);
+      pushCanvasFrame(0.84);
+      setCastMsg(`Foto ${slideIdx + 1} de ${slideImages.length} proyectada en TV`, true);
+    }
+
+    mediaInput.addEventListener("change", async () => {
+      const files = Array.from(mediaInput.files || []);
+      if (!files.length) return;
+      stopMedia();
+      if (files[0].type.startsWith("video/")) {
+        srcVideo.src = URL.createObjectURL(files[0]);
+        srcVideo.loop = true;
+        await srcVideo.play();
+        setCastMsg("Reproduciendo video en TV", true);
+        startVideoPump(18);
+        return;
+      }
+      const loaded = [];
+      for (const f of files) {
+        if (!f.type.startsWith("image/")) continue;
+        const img = new Image();
+        img.src = URL.createObjectURL(f);
+        await new Promise((res) => { img.onload = res; img.onerror = res; });
+        if (img.width > 0) loaded.push(img);
+      }
+      if (!loaded.length) return;
+      slideImages = loaded;
+      document.getElementById("slide-controls").hidden = loaded.length <= 1;
+      document.getElementById("btn-stop-cast").hidden = false;
+      castStatus.textContent = "Proyectando";
+      showSlide(0);
+      frameTimer = setInterval(() => pushCanvasFrame(0.84), 2500);
+    });
+
+    document.getElementById("btn-prev-slide").addEventListener("click", () => showSlide(slideIdx - 1));
+    document.getElementById("btn-next-slide").addEventListener("click", () => showSlide(slideIdx + 1));
+    document.getElementById("btn-stop-cast").addEventListener("click", stopMedia);
+    document.getElementById("btn-exit-guest").addEventListener("click", () => {
+      stopMedia();
+      if (ws) { try { ws.close(); } catch (_) {} ws = null; }
+      stepCast.hidden = true;
+      stepJoin.hidden = false;
+      document.getElementById("btn-join").disabled = false;
+    });
+  </script>
+</body>
+</html>

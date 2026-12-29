@@ -163,7 +163,7 @@ if str(APP_ROOT) not in sys.path:
 try:
     from version import APP_VERSION  # noqa: E402
 except Exception:
-    APP_VERSION = "7.1.0"
+    APP_VERSION = "7.2.0"
 
 GITHUB_REPO = os.environ.get("THALIX_GITHUB_REPO", "Steven9tp/thalix-vision").strip() or "Steven9tp/thalix-vision"
 _gh_pc_cache: dict[str, Any] = {"ts": 0.0, "data": None}
@@ -206,6 +206,8 @@ def _version_tuple(v: str) -> tuple[int, ...]:
 
 server_instance: uvicorn.Server | None = None
 server_thread: threading.Thread | None = None
+https_server_instance: uvicorn.Server | None = None
+https_server_thread: threading.Thread | None = None
 server_running_port: int = 0
 sfu_process: subprocess.Popen | None = None
 auth_process: subprocess.Popen | None = None
@@ -562,7 +564,7 @@ def is_own_server_running() -> bool:
 
 def start_local_server(port: int = 8080) -> bool:
     """Enciende el servidor dentro de esta aplicacion. Devuelve True si queda activo."""
-    global server_instance, server_thread, server_running_port
+    global server_instance, server_thread, https_server_instance, https_server_thread, server_running_port
     if is_own_server_running() and server_running_port == port:
         return True
     if is_own_server_running() and server_running_port != port:
@@ -594,6 +596,30 @@ def start_local_server(port: int = 8080) -> bool:
     server_thread.start()
     server_running_port = port
 
+    https_port = 8443 if port == 8080 else (port + 363)
+    os.environ["THALIX_HTTPS_PORT"] = str(https_port)
+    try:
+        from server.tls_helper import ensure_local_tls_cert
+        cert_file, key_file = ensure_local_tls_cert(USER_STATE_DIR / "certs", get_lan_ips())
+        https_cfg = uvicorn.Config(
+            server_mod.app,
+            host="0.0.0.0",
+            port=https_port,
+            ssl_certfile=str(cert_file),
+            ssl_keyfile=str(key_file),
+            log_config=None,
+            ws_ping_interval=15.0,
+            ws_ping_timeout=20.0,
+            ws_per_message_deflate=False,
+            ws_max_queue=8,
+        )
+        https_server_instance = uvicorn.Server(https_cfg)
+        https_server_thread = threading.Thread(target=https_server_instance.run, daemon=True)
+        https_server_thread.start()
+    except Exception:
+        https_server_instance = None
+        https_server_thread = None
+
     for _ in range(30):
         if is_port_open("127.0.0.1", port):
             return True
@@ -609,17 +635,24 @@ def start_local_server(port: int = 8080) -> bool:
 
 
 def stop_local_server() -> None:
-    global server_instance, server_thread, server_running_port
+    global server_instance, server_thread, https_server_instance, https_server_thread, server_running_port
     _stop_sfu()
     _stop_auth()
     inst, th = server_instance, server_thread
+    hinst, hth = https_server_instance, https_server_thread
     server_instance = None
     server_thread = None
+    https_server_instance = None
+    https_server_thread = None
     server_running_port = 0
     if inst is not None:
         inst.should_exit = True
+    if hinst is not None:
+        hinst.should_exit = True
     if th is not None and th.is_alive() and th is not threading.current_thread():
         th.join(timeout=6)
+    if hth is not None and hth.is_alive() and hth is not threading.current_thread():
+        hth.join(timeout=3)
 
 
 def _is_local_target_ip(target_ip: str) -> bool:

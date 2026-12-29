@@ -40,7 +40,7 @@ from auth import AuthManager  # noqa: E402
 try:
     from version import APP_VERSION  # noqa: E402
 except Exception:
-    APP_VERSION = "7.1.0"
+    APP_VERSION = "7.2.0"
 
 GITHUB_REPO = os.environ.get("THALIX_GITHUB_REPO", "Steven9tp/thalix-vision").strip() or "Steven9tp/thalix-vision"
 _gh_release_cache: dict[str, Any] = {"ts": 0.0, "data": None}
@@ -2057,6 +2057,7 @@ class PCState:
     last_frame_format: str = "jpeg"
     webrtc_announced: bool = False
     last_sfu_session: int = 0
+    is_guest: bool = False
     websocket: WebSocket | None = field(default=None, repr=False)
 
     def to_public_dict(self, include_frame: bool = True) -> dict[str, Any]:
@@ -2192,6 +2193,7 @@ def _persist_pcs_meta() -> None:
             "pnl_enabled": st.pnl_enabled,
         }
         for pid, st in pcs.items()
+        if not getattr(st, "is_guest", False)
     }
     _save_json(PCS_CONFIG_FILE, data)
 
@@ -2873,16 +2875,120 @@ async def api_update_notify(request: Request) -> JSONResponse:
     })
 
 
+def _ensure_guest_pin() -> str:
+    pin = str(tv_config.get("guest_pin") or "").strip()
+    if len(pin) != 4 or not pin.isdigit():
+        pin = f"{secrets.randbelow(9000) + 1000}"
+        tv_config["guest_pin"] = pin
+        tv_config.setdefault("guest_enabled", True)
+        _save_json(TV_CONFIG_FILE, tv_config)
+    return pin
+
+
+class GuestConfigRequest(BaseModel):
+    enabled: bool | None = None
+    regenerate_pin: bool = False
+
+
+class GuestJoinRequest(BaseModel):
+    name: str
+    pin: str
+    device_kind: str = "laptop"
+
+
+@app.get("/invitado")
+@app.get("/guest")
+@app.get("/share")
+async def page_guest() -> FileResponse:
+    return FileResponse(STATIC_DIR / "guest.html")
+
+
+@app.get("/api/guest/info")
+async def api_guest_info() -> JSONResponse:
+    _ensure_guest_pin()
+    https_port = int(os.environ.get("THALIX_HTTPS_PORT", "8443") or 8443)
+    return JSONResponse({
+        "ok": True,
+        "enabled": bool(tv_config.get("guest_enabled", True)),
+        "https_port": https_port,
+        "http_port": CURRENT_PORT,
+    })
+
+
+@app.post("/api/guest/config")
+async def api_guest_config(payload: GuestConfigRequest, request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    if payload.enabled is not None:
+        tv_config["guest_enabled"] = bool(payload.enabled)
+    if payload.regenerate_pin or not tv_config.get("guest_pin"):
+        tv_config["guest_pin"] = f"{secrets.randbelow(9000) + 1000}"
+    _save_json(TV_CONFIG_FILE, tv_config)
+    ips = get_lan_ips()
+    https_port = int(os.environ.get("THALIX_HTTPS_PORT", "8443") or 8443)
+    pin = _ensure_guest_pin()
+    return JSONResponse({
+        "ok": True,
+        "guest_enabled": bool(tv_config.get("guest_enabled", True)),
+        "guest_pin": pin,
+        "https_port": https_port,
+        "guest_urls": [f"https://{ip}:{https_port}/invitado?pin={pin}" for ip in ips],
+        "guest_http_urls": [f"http://{ip}:{CURRENT_PORT}/invitado?pin={pin}" for ip in ips],
+    })
+
+
+@app.post("/api/guest/join")
+async def api_guest_join(payload: GuestJoinRequest, request: Request) -> JSONResponse:
+    if not bool(tv_config.get("guest_enabled", True)):
+        raise HTTPException(status_code=403, detail="El Modo Invitado está desactivado en la PC Madre.")
+    expected_pin = _ensure_guest_pin()
+    if payload.pin.strip() != expected_pin:
+        raise HTTPException(status_code=403, detail="PIN de invitado incorrecto.")
+    clean_name = payload.name.strip()[:36] or "Invitado"
+    client_ip = request.client.host if request.client else ""
+    pid = f"guest-{secrets.token_hex(3)}"
+    raw_token = secrets.token_urlsafe(24)
+    dev_type = "mobile" if payload.device_kind.strip().lower() in {"mobile", "tablet"} else "pc"
+    pcs[pid] = PCState(
+        pc_id=pid,
+        name=f"{clean_name} (Invitado)",
+        hostname=pid,
+        ip=client_ip,
+        status="accepted",
+        device_type=dev_type,
+        device_token_hash=_hash_secret(raw_token),
+        worker_user="",
+        pnl_enabled=False,
+        online=False,
+        is_guest=True,
+    )
+    pc_dict = pcs[pid].to_public_dict(include_frame=False)
+    await broadcast_to_tvs({"type": "pc_status", "pc": pc_dict})
+    await broadcast_to_masters({"type": "pc_status", "pc": pc_dict})
+    return JSONResponse({
+        "ok": True,
+        "pc_id": pid,
+        "name": pcs[pid].name,
+        "device_token": raw_token,
+    })
+
+
 @app.get("/api/info")
 async def api_info(request: Request) -> JSONResponse:
     require_session(request, {"admin"})
     ips = get_lan_ips()
     code = str(tv_config.get("tv_code") or "")
+    pin = _ensure_guest_pin()
+    https_port = int(os.environ.get("THALIX_HTTPS_PORT", "8443") or 8443)
     return JSONResponse(
         {
             "lan_ips": ips,
             "port": CURRENT_PORT,
+            "https_port": https_port,
             "tv_code": code,
+            "guest_enabled": bool(tv_config.get("guest_enabled", True)),
+            "guest_pin": pin,
+            "guest_urls": [f"https://{ip}:{https_port}/invitado?pin={pin}" for ip in ips],
+            "guest_http_urls": [f"http://{ip}:{CURRENT_PORT}/invitado?pin={pin}" for ip in ips],
             "tv_urls": [f"http://{ip}:{CURRENT_PORT}/tv" for ip in ips],
             "tv_base_urls": [f"http://{ip}:{CURRENT_PORT}/tv" for ip in ips],
             "mobile_urls": [f"http://{ip}:{CURRENT_PORT}/mobile" for ip in ips],
@@ -4361,16 +4467,22 @@ async def ws_agent(websocket: WebSocket) -> None:
         pass
     finally:
         if pc_id and pc_id in pcs and pcs[pc_id].websocket is websocket:
-            pcs[pc_id].online = False
-            pcs[pc_id].webrtc_announced = False
-            pcs[pc_id].last_sfu_session = 0
-            pcs[pc_id].websocket = None
-            payload = {
-                "type": "pc_status",
-                "pc": pcs[pc_id].to_public_dict(include_frame=False),
-            }
-            await broadcast_to_tvs(payload)
-            await broadcast_to_masters(payload)
+            if getattr(pcs[pc_id], "is_guest", False):
+                pcs.pop(pc_id, None)
+                rm_payload = {"type": "pc_removed", "pc_id": pc_id, "tv_config": tv_config}
+                await broadcast_to_tvs(rm_payload)
+                await broadcast_to_masters(rm_payload)
+            else:
+                pcs[pc_id].online = False
+                pcs[pc_id].webrtc_announced = False
+                pcs[pc_id].last_sfu_session = 0
+                pcs[pc_id].websocket = None
+                payload = {
+                    "type": "pc_status",
+                    "pc": pcs[pc_id].to_public_dict(include_frame=False),
+                }
+                await broadcast_to_tvs(payload)
+                await broadcast_to_masters(payload)
 
 
 if __name__ == "__main__":

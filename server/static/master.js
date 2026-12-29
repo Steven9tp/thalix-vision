@@ -362,6 +362,15 @@ function applyNetworkInfoToUI(info) {
   document.getElementById("cfg-tv-url").textContent = fullUrl;
   const mobEl = document.getElementById("cfg-mobile-url");
   if (mobEl) mobEl.textContent = mobUrl;
+  const gPinEl = document.getElementById("cfg-guest-pin");
+  const gUrlEl = document.getElementById("cfg-guest-url");
+  const gEnEl = document.getElementById("cfg-guest-enabled");
+  if (gPinEl && serverInfo.guest_pin) gPinEl.textContent = serverInfo.guest_pin;
+  if (gEnEl && typeof serverInfo.guest_enabled === "boolean") gEnEl.checked = serverInfo.guest_enabled;
+  if (gUrlEl) {
+    const gUrls = Array.isArray(serverInfo.guest_urls) ? serverInfo.guest_urls : [];
+    gUrlEl.textContent = gUrls[0] || `https://${ip}:${serverInfo.https_port || 8443}/invitado?pin=${serverInfo.guest_pin || ""}`;
+  }
 }
 
 function escapeHtml(text) {
@@ -537,6 +546,38 @@ if (btnCopyMob) {
     copyToClipboard(document.getElementById("cfg-mobile-url").textContent, e.currentTarget);
   });
 }
+document.getElementById("btn-copy-guest")?.addEventListener("click", (e) => {
+  const el = document.getElementById("cfg-guest-url");
+  if (el) copyToClipboard(el.textContent, e.currentTarget);
+});
+document.getElementById("cfg-guest-enabled")?.addEventListener("change", async (e) => {
+  try {
+    const res = await fetch("/api/guest/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: e.currentTarget.checked }),
+    });
+    if (res.ok) {
+      const d = await res.json();
+      serverInfo = { ...serverInfo, ...d };
+      renderServerInfo();
+    }
+  } catch {}
+});
+document.getElementById("btn-guest-new-pin")?.addEventListener("click", async () => {
+  try {
+    const res = await fetch("/api/guest/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ regenerate_pin: true }),
+    });
+    if (res.ok) {
+      const d = await res.json();
+      serverInfo = { ...serverInfo, ...d };
+      renderServerInfo();
+    }
+  } catch {}
+});
 
 document.getElementById("btn-regen-code").addEventListener("click", async () => {
   const res = await fetch("/api/tv/regenerate-code", { method: "POST" });

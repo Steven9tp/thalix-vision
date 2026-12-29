@@ -396,6 +396,22 @@
                 <button id="btn-copy-mobile" class="btn-mini btn-cyan" type="button">Copiar enlace</button>
               </div>
             </div>
+
+            <div class="stat-card" style="display: flex; flex-direction: column; gap: 8px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <div class="stat-label" style="margin: 0;">Invitados Sin App (Laptop / Celular)</div>
+                <label class="switch" title="Activar Modo Invitado"><input type="checkbox" id="cfg-guest-enabled" checked /><span></span></label>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span style="font-size:0.82rem;color:#52525b;">PIN temporal:</span>
+                <strong id="cfg-guest-pin" style="font-size:1.15rem;letter-spacing:0.14em;">----</strong>
+                <button id="btn-guest-new-pin" class="btn-mini btn-slate" type="button" style="margin-left:auto;">Nuevo PIN</button>
+              </div>
+              <div id="cfg-guest-url" class="url-box">--</div>
+              <div class="btn-row">
+                <button id="btn-copy-guest" class="btn-mini btn-cyan" type="button">Copiar enlace invitado</button>
+              </div>
+            </div>
           </section>
         </div>
       </div>
@@ -639,7 +655,7 @@
             <div style="display: flex; flex-direction: column; gap: 8px;">
               <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
                 <strong style="font-size: 0.9rem;">Actualizaciones (LAN y GitHub)</strong>
-                <span id="upd-server-ver" class="pill pill-clock">v7.1.0</span>
+                <span id="upd-server-ver" class="pill pill-clock">v7.2.0</span>
               </div>
               <div style="font-size: 0.78rem; color: #52525b; display: flex; flex-direction: column; gap: 3px;">
                 <span id="upd-status-pc">PC (.exe): —</span>
