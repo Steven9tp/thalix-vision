@@ -479,6 +479,8 @@
           if (msg.status === "accepted") applyShareUiState("streaming", true);
           else if (msg.status === "pending") applyShareUiState("pending", true);
           else if (msg.status === "rejected") { applyShareUiState("rejected", false); stopShare(); }
+        } else if (msg.type === "app_update") {
+          applyMobUpdateInfo(msg, false);
         }
       };
 
@@ -1257,28 +1259,39 @@
     }
     return 0;
   }
-  function applyMobUpdateInfo(data) {
+  function applyMobUpdateInfo(data, manual = false) {
     const info = data && data.targets && data.targets.mobile;
     const banner = document.getElementById("mob-update-banner");
     const txt = document.getElementById("mob-update-text");
     const localVer = (window.ThalixAndroidMobile && typeof window.ThalixAndroidMobile.getAppVersion === "function")
       ? window.ThalixAndroidMobile.getAppVersion()
-      : "4.1.0";
+      : "6.0.1";
+    const vCli = document.getElementById("mob-cli-ver-lbl");
+    const vAdm = document.getElementById("mob-adm-ver-lbl");
+    if (vCli) vCli.textContent = `v${localVer}`;
+    if (vAdm) vAdm.textContent = `v${localVer}`;
     if (info && info.available && cmpMobVer(info.version, localVer) > 0) {
       mobPendingUpdateUrl = `${window.location.origin}${info.download_url}`;
       if (txt) txt.textContent = `Actualización disponible (v${info.version})`;
       if (banner) banner.hidden = false;
+      if (manual) showMobToast(`Actualización v${info.version} disponible`);
     } else {
       mobPendingUpdateUrl = "";
       if (banner) banner.hidden = true;
+      if (manual) showMobToast(`Ya tienes la última versión (v${localVer})`);
     }
   }
-  async function checkMobUpdate() {
+  async function checkMobUpdate(manual = false) {
+    if (manual) showMobToast("Buscando actualizaciones...");
     try {
       const d = await api("/api/update/latest");
-      applyMobUpdateInfo(d);
-    } catch (_) {}
+      applyMobUpdateInfo(d, manual);
+    } catch (_) {
+      if (manual) showMobToast("No se pudo verificar con el servidor", true);
+    }
   }
+  document.getElementById("mob-cli-check-update")?.addEventListener("click", () => checkMobUpdate(true));
+  document.getElementById("mob-adm-check-update")?.addEventListener("click", () => checkMobUpdate(true));
   window.__thalixUpdateError = (m) => showMobToast(m || "Error al actualizar", true);
   document.getElementById("mob-btn-apply-update")?.addEventListener("click", () => {
     if (!mobPendingUpdateUrl) return;
@@ -1291,5 +1304,6 @@
   });
 
   init();
-  checkMobUpdate();
+  checkMobUpdate(false);
+  setInterval(() => checkMobUpdate(false), 25000);
 })();

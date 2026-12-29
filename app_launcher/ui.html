@@ -493,7 +493,8 @@
                 <div class="divider"></div>
                 <div class="row-actions">
                   <button type="button" class="btn-outline" data-go-bg>Segundo plano</button>
-                  <span id="cli-app-ver" style="font-size:0.78rem;color:#71717a;margin-left:auto;">v4.1.0</span>
+                  <button type="button" class="btn-outline" id="btn-cli-check-update">Buscar actualizaciones</button>
+                  <span id="cli-app-ver" style="font-size:0.78rem;color:#71717a;margin-left:auto;">v6.0.1</span>
                 </div>
                 <div class="feedback" id="cli-sys-msg"></div>
               </div>
@@ -855,20 +856,33 @@
     let cliUpdateBusy = false;
     let cliUpdateTick = 0;
 
-    async function checkLocalUpdate() {
+    async function checkLocalUpdate(manual = false) {
       if (cliUpdateBusy) return;
+      const msgEl = $('cli-sys-msg');
+      if (manual && msgEl) { msgEl.textContent = 'Buscando actualizaciones...'; msgEl.className = 'feedback'; }
       try {
         const u = await api('/api/local/check-update');
         const banner = $('cli-update-banner');
         const txt = $('cli-update-text');
+        const verEl = $('cli-app-ver');
+        if (verEl && u && u.local_version) verEl.textContent = `v${u.local_version}`;
         if (banner && u && u.ok && u.update_available) {
           if (txt) txt.textContent = `Actualización disponible (v${u.remote_version})`;
           banner.hidden = false;
-        } else if (banner) {
-          banner.hidden = true;
+          if (manual && msgEl) { msgEl.textContent = `Nueva versión disponible: v${u.remote_version}`; msgEl.className = 'feedback ok'; }
+        } else {
+          if (banner) banner.hidden = true;
+          if (manual && msgEl) {
+            msgEl.textContent = (u && u.ok) ? `Ya tienes la última versión (v${u.local_version}).` : 'No se pudo consultar la PC Madre.';
+            msgEl.className = (u && u.ok) ? 'feedback ok' : 'feedback err';
+          }
         }
-      } catch (_) {}
+      } catch (_) {
+        if (manual && msgEl) { msgEl.textContent = 'Error buscando actualizaciones.'; msgEl.className = 'feedback err'; }
+      }
     }
+
+    $('btn-cli-check-update')?.addEventListener('click', () => checkLocalUpdate(true));
 
     $('btn-cli-apply-update')?.addEventListener('click', async () => {
       const btn = $('btn-cli-apply-update');
@@ -906,7 +920,7 @@
         renderClient(fresh);
         refreshClientPnl();
         cliUpdateTick += 1;
-        if (cliUpdateTick % 12 === 0) checkLocalUpdate();
+        if (cliUpdateTick % 5 === 0) checkLocalUpdate();
       }, 2500);
     }
 

@@ -2682,6 +2682,11 @@ function renderUpdateStatus(data) {
   if (!data) return;
   const svEl = document.getElementById("upd-server-ver");
   if (svEl && data.server_version) svEl.textContent = `v${data.server_version}`;
+  const verInp = document.getElementById("upd-ver-input");
+  if (verInp && data.server_version && !verInp.value.trim()) {
+    verInp.value = data.server_version;
+    verInp.placeholder = `Versión a publicar (ej. ${data.server_version})`;
+  }
   const t = data.targets || {};
   const fmt = (label, info) => {
     if (!info || !info.available) return `${label}: Sin archivo`;
@@ -2768,6 +2773,32 @@ document.getElementById("btn-upd-notify")?.addEventListener("click", async () =>
     }
   } catch {
     setSrvMsg("upd-msg", "Error de conexión.", false);
+  }
+});
+
+document.getElementById("btn-adm-check-update")?.addEventListener("click", async () => {
+  setSrvMsg("upd-msg", "Buscando actualizaciones...");
+  await loadUpdateStatus();
+  try {
+    const res = await fetch(`${LOCAL_API}/api/local/check-update`);
+    if (!res.ok) {
+      setSrvMsg("upd-msg", "No se pudo consultar la versión local.", false);
+      return;
+    }
+    const u = await res.json();
+    const banner = document.getElementById("adm-update-banner");
+    const txt = document.getElementById("adm-update-text");
+    if (u && u.ok && u.update_available && !u.is_host) {
+      if (txt) txt.textContent = `Nueva versión disponible en la PC madre (v${u.remote_version})`;
+      if (banner) banner.style.display = "flex";
+      setSrvMsg("upd-msg", `Nueva versión disponible: v${u.remote_version} (actual v${u.local_version}).`, true);
+    } else if (u && u.ok) {
+      setSrvMsg("upd-msg", `✓ Estás actualizado (v${u.local_version}).`, true);
+    } else {
+      setSrvMsg("upd-msg", "No se pudo verificar con la PC madre.", false);
+    }
+  } catch {
+    setSrvMsg("upd-msg", "No se pudo consultar la app local.", false);
   }
 });
 

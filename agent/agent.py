@@ -302,6 +302,7 @@ async def run_agent(
     worker_user: str = "",
     discover_server: Callable[[int], str | None] | None = None,
     on_server_ip_changed: Callable[[str], None] | None = None,
+    on_update_notice: Callable[[dict], None] | None = None,
 ) -> None:
     _enable_dpi_awareness()
     hostname = socket.gethostname()
@@ -436,6 +437,12 @@ async def run_agent(
                                         rust_cap_proc = None
                                     if on_status:
                                         on_status(st, nm)
+                                elif mtype == "app_update":
+                                    if on_update_notice:
+                                        try:
+                                            threading.Thread(target=on_update_notice, args=(data,), daemon=True).start()
+                                        except Exception:
+                                            pass
                                 elif mtype == "audio_control":
                                     if _rust_capture_alive():
                                         audio_streamer.stop()

@@ -5,13 +5,14 @@ block_cipher = None
 
 a = Analysis(
     ['../app_launcher/thalix_app.py'],
-    pathex=['..'],
+    pathex=[os.path.abspath(os.path.join(SPECPATH, '..'))],
     binaries=[
         ('../rust_engine/target/release/thalix_sfu.exe', '.'),
         ('../rust_engine/target/release/thalix_capture.exe', '.'),
         ('../rust_engine/target/release/thalix_auth.exe', '.'),
     ],
     datas=[
+        ('../version.py', '.'),
         ('../server', 'server'),
         ('../agent', 'agent'),
         ('../app_launcher/ui.html', 'app_launcher'),

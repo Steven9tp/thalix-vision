@@ -409,15 +409,11 @@ class MainActivity : AppCompatActivity() {
                             }
                             runOnUiThread {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                                    pendingInstallApk = apkFile
                                     startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
                                     return@runOnUiThread
                                 }
-                                val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", apkFile)
-                                val intent = Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(uri, "application/vnd.android.package-archive")
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                startActivity(intent)
+                                launchApkInstaller(apkFile)
                             }
                         } catch (_: Exception) {
                             runOnUiThread {
@@ -770,6 +766,30 @@ class MainActivity : AppCompatActivity() {
         } else {
             @Suppress("DEPRECATION")
             super.onBackPressed()
+        }
+    }
+
+    private var pendingInstallApk: File? = null
+
+    private fun launchApkInstaller(apkFile: File) {
+        try {
+            val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", apkFile)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            webView.evaluateJavascript("window.__thalixUpdateError && window.__thalixUpdateError('No se pudo abrir el instalador');", null)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val apk = pendingInstallApk
+        if (apk != null && apk.exists() && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls())) {
+            pendingInstallApk = null
+            launchApkInstaller(apk)
         }
     }
 

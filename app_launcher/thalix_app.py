@@ -163,7 +163,7 @@ if str(APP_ROOT) not in sys.path:
 try:
     from version import APP_VERSION  # noqa: E402
 except Exception:
-    APP_VERSION = "4.1.0"
+    APP_VERSION = "6.0.1"
 
 
 def _version_tuple(v: str) -> tuple[int, ...]:
@@ -759,6 +759,24 @@ def start_client_agent(
         except Exception:
             pass
 
+    def _on_update_notice(payload: dict[str, Any] | None = None) -> None:
+        try:
+            ip, port = _update_server_target()
+            if _is_local_target_ip(ip):
+                return
+            with urllib.request.urlopen(f"http://{ip}:{port}/api/update/latest", timeout=3) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            pc_info = (data.get("targets") or {}).get("pc") or data
+            remote_ver = str(pc_info.get("version") or data.get("version") or APP_VERSION)
+            if bool(pc_info.get("available")) and _version_tuple(remote_ver) > _version_tuple(APP_VERSION):
+                if tray_icon is not None and hasattr(tray_icon, "notify"):
+                    try:
+                        tray_icon.notify(f"Nueva versión v{remote_ver} disponible en la PC Madre.", "Thalix Vision")
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
     def _worker() -> None:
         asyncio.run(
             run_agent(
@@ -776,6 +794,7 @@ def start_client_agent(
                 worker_user=worker_user,
                 discover_server=_discover_for_agent,
                 on_server_ip_changed=_on_ip_changed,
+                on_update_notice=_on_update_notice,
             )
         )
 

@@ -747,6 +747,8 @@
         } else {
           window.location.href = tvPendingUpdateUrl;
         }
+      } else {
+        checkTvUpdate(true);
       }
     } else if (action === "logout") {
       clearStoredTvTokens();
@@ -1101,30 +1103,51 @@
     }
     return 0;
   }
-  function applyTvUpdateInfo(data) {
+  function applyTvUpdateInfo(data, manual = false) {
     const tvInfo = data && data.targets && data.targets.tv;
     const pill = document.getElementById("tv-update-pill");
     const opt = document.getElementById("tv-opt-update");
+    const lbl = document.getElementById("tv-lbl-update");
     const val = document.getElementById("tv-val-update");
     const localVer = (window.ThalixAndroidTV && typeof window.ThalixAndroidTV.getAppVersion === "function")
       ? window.ThalixAndroidTV.getAppVersion()
-      : "4.1.0";
+      : "6.0.1";
     if (tvInfo && tvInfo.available && cmpVer(tvInfo.version, localVer) > 0) {
       tvPendingUpdateUrl = `${window.location.origin}${tvInfo.download_url}`;
       if (pill) { pill.textContent = `Actualizar v${tvInfo.version}`; pill.hidden = false; }
-      if (opt) opt.hidden = false;
+      if (opt) { opt.hidden = false; opt.style.background = "#ffffff"; opt.style.color = "#111111"; }
+      if (lbl) lbl.textContent = "Instalar actualización";
       if (val) val.textContent = `v${tvInfo.version}`;
+      if (manual && drawerMsg) {
+        drawerMsg.style.color = "#86efac";
+        drawerMsg.textContent = `Disponible v${tvInfo.version}. Pulsa OK de nuevo para instalar.`;
+      }
     } else {
       tvPendingUpdateUrl = "";
       if (pill) pill.hidden = true;
-      if (opt) opt.hidden = true;
+      if (opt) { opt.hidden = false; opt.style.background = ""; opt.style.color = ""; }
+      if (lbl) lbl.textContent = "Buscar actualizaciones";
+      if (val) val.textContent = `v${localVer}`;
+      if (manual && drawerMsg) {
+        drawerMsg.style.color = "#d4d4d8";
+        drawerMsg.textContent = `Ya tienes la última versión (v${localVer}).`;
+      }
     }
   }
-  async function checkTvUpdate() {
+  async function checkTvUpdate(manual = false) {
+    if (manual && drawerMsg) {
+      drawerMsg.style.color = "#d4d4d8";
+      drawerMsg.textContent = "Buscando actualizaciones...";
+    }
     try {
       const r = await fetch("/api/update/latest");
-      if (r.ok) applyTvUpdateInfo(await r.json());
-    } catch {}
+      if (r.ok) applyTvUpdateInfo(await r.json(), manual);
+    } catch {
+      if (manual && drawerMsg) {
+        drawerMsg.style.color = "#fca5a5";
+        drawerMsg.textContent = "Error al consultar la PC Madre.";
+      }
+    }
   }
   window.__thalixUpdateError = (m) => {
     drawerMsg.style.color = "#fca5a5";
@@ -1137,6 +1160,6 @@
   window.addEventListener("resize", () => renderGrid(true));
   loadTvSession();
   checkTvUpdate();
-  setInterval(checkTvUpdate, 60000);
+  setInterval(() => checkTvUpdate(false), 25000);
   connect();
 })();
