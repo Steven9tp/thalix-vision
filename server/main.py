@@ -40,7 +40,58 @@ from auth import AuthManager  # noqa: E402
 try:
     from version import APP_VERSION  # noqa: E402
 except Exception:
-    APP_VERSION = "7.0.0"
+    APP_VERSION = "7.1.0"
+
+GITHUB_REPO = os.environ.get("THALIX_GITHUB_REPO", "Steven9tp/thalix-vision").strip() or "Steven9tp/thalix-vision"
+_gh_release_cache: dict[str, Any] = {"ts": 0.0, "data": None}
+
+
+def _ver_tuple(v: str) -> tuple[int, ...]:
+    nums: list[int] = []
+    for part in str(v or "").strip().lstrip("vV").split("."):
+        digits = "".join(ch for ch in part if ch.isdigit())
+        nums.append(int(digits) if digits else 0)
+    return tuple(nums or [0])
+
+
+def _fetch_github_release(force: bool = False) -> dict[str, Any] | None:
+    now = time.time()
+    if not force and (now - float(_gh_release_cache.get("ts") or 0.0)) < 300.0:
+        return _gh_release_cache.get("data")
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "Thalix-Vision-Updater/7.1",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=3.5) as resp:
+            raw = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        tag = str(raw.get("tag_name") or "").strip().lstrip("vV")
+        notes = str(raw.get("body") or "").strip()[:240]
+        assets_map: dict[str, dict[str, Any]] = {}
+        for a in raw.get("assets") or []:
+            aname = str(a.get("name") or "").lower()
+            dl = str(a.get("browser_download_url") or "").strip()
+            sz = int(a.get("size") or 0)
+            if not dl:
+                continue
+            if aname.endswith(".exe") and "pc" not in assets_map:
+                assets_map["pc"] = {"version": tag, "size": sz, "download_url": dl, "notes": notes, "available": True, "source": "github", "sha256": ""}
+            elif aname.endswith(".apk") and ("tv" in aname) and "tv" not in assets_map:
+                assets_map["tv"] = {"version": tag, "size": sz, "download_url": dl, "notes": notes, "available": True, "source": "github", "sha256": ""}
+            elif aname.endswith(".apk") and ("movil" in aname or "mobile" in aname) and "mobile" not in assets_map:
+                assets_map["mobile"] = {"version": tag, "size": sz, "download_url": dl, "notes": notes, "available": True, "source": "github", "sha256": ""}
+        parsed = {"version": tag, "notes": notes, "assets": assets_map, "html_url": str(raw.get("html_url") or "")}
+        _gh_release_cache["ts"] = now
+        _gh_release_cache["data"] = parsed
+        return parsed
+    except Exception:
+        _gh_release_cache["ts"] = now - 240.0
+        return _gh_release_cache.get("data")
 
 UPDATES_DIR = DATA_DIR / "updates"
 UPDATES_DIR.mkdir(parents=True, exist_ok=True)
@@ -111,14 +162,28 @@ def _resolve_installer(target: str) -> tuple[Path | None, dict[str, Any]]:
     }
 
 
-def _build_update_payload() -> dict[str, Any]:
-    targets = {t: _resolve_installer(t)[1] for t in UPDATE_TARGETS}
+def _build_update_payload(force_github: bool = False) -> dict[str, Any]:
+    lan_targets = {t: {**_resolve_installer(t)[1], "source": "lan"} for t in UPDATE_TARGETS}
+    gh = _fetch_github_release(force=force_github)
+    gh_assets = (gh or {}).get("assets") or {}
+    targets: dict[str, dict[str, Any]] = {}
+    for t in UPDATE_TARGETS:
+        lan_i = lan_targets[t]
+        gh_i = gh_assets.get(t)
+        if gh_i and gh_i.get("available"):
+            if (not lan_i.get("available")) or (_ver_tuple(gh_i.get("version", "")) > _ver_tuple(lan_i.get("version", ""))):
+                targets[t] = gh_i
+                continue
+        targets[t] = lan_i
     pc_info = targets["pc"]
     return {
         "ok": True,
         "server_version": APP_VERSION,
+        "github_available": bool(gh and gh_assets),
+        "github_version": str((gh or {}).get("version") or ""),
         "available": pc_info["available"],
         "version": pc_info["version"],
+        "source": pc_info.get("source", "lan"),
         "sha256": pc_info["sha256"],
         "size": pc_info["size"],
         "download_url": pc_info["download_url"],
@@ -2681,8 +2746,57 @@ async def api_health() -> JSONResponse:
 
 # ====== ACTUALIZACIONES AUTOMÁTICAS EN RED LOCAL (PC, TV, MÓVIL) ======
 @app.get("/api/update/latest")
-async def api_update_latest() -> JSONResponse:
-    return JSONResponse(_build_update_payload())
+async def api_update_latest(force: bool = False) -> JSONResponse:
+    payload = await asyncio.to_thread(_build_update_payload, bool(force))
+    return JSONResponse(payload)
+
+
+@app.post("/api/update/sync-github")
+async def api_update_sync_github(request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    gh = await asyncio.to_thread(_fetch_github_release, True)
+    if not gh or not gh.get("assets"):
+        raise HTTPException(status_code=503, detail="No se encontró un Release publicado en GitHub.")
+    ver = str(gh.get("version") or APP_VERSION).strip() or APP_VERSION
+    notes = str(gh.get("notes") or "").strip()[:200]
+    synced: list[str] = []
+
+    def _download_asset(t: str, dl_url: str) -> bool:
+        filename, magic, _ = UPDATE_TARGETS[t]
+        req = urllib.request.Request(dl_url, headers={"User-Agent": "Thalix-Vision-Updater/7.1"})
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = resp.read()
+        if not data or len(data) < 16 or not data.startswith(magic):
+            return False
+        UPDATES_DIR.mkdir(parents=True, exist_ok=True)
+        tmp_path = UPDATES_DIR / f"{filename}.tmp"
+        dest_path = UPDATES_DIR / filename
+        tmp_path.write_bytes(data)
+        os.replace(tmp_path, dest_path)
+        meta_path = UPDATES_DIR / f"meta_{t}.json"
+        meta_path.write_text(json.dumps({"version": ver, "notes": notes, "updated_at": time.time()}, indent=2), encoding="utf-8")
+        return True
+
+    for t, info in (gh.get("assets") or {}).items():
+        if t in UPDATE_TARGETS and info.get("download_url"):
+            try:
+                ok = await asyncio.to_thread(_download_asset, t, str(info["download_url"]))
+                if ok:
+                    synced.append(t)
+            except Exception:
+                pass
+
+    if not synced:
+        raise HTTPException(status_code=502, detail="No se pudieron descargar los instaladores desde GitHub.")
+    notified_agents, notified_tvs = await _broadcast_update_notice("all")
+    return JSONResponse({
+        "ok": True,
+        "version": ver,
+        "synced": synced,
+        "notified_agents": notified_agents,
+        "notified_tvs": notified_tvs,
+        "targets": _build_update_payload(False)["targets"],
+    })
 
 
 @app.get("/api/update/download/{target}")

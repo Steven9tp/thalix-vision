@@ -2741,7 +2741,8 @@ function renderUpdateStatus(data) {
   const fmt = (label, info) => {
     if (!info || !info.available) return `${label}: Sin archivo`;
     const mb = (Number(info.size || 0) / (1024 * 1024)).toFixed(1);
-    return `${label}: v${info.version} (${mb} MB)`;
+    const src = info.source === "github" ? "GitHub" : "LAN";
+    return `${label}: v${info.version} (${mb} MB · ${src})`;
   };
   const sPc = document.getElementById("upd-status-pc");
   const sTv = document.getElementById("upd-status-tv");
@@ -2751,22 +2752,24 @@ function renderUpdateStatus(data) {
   if (sMob) sMob.textContent = fmt("Celular (.apk)", t.mobile);
 }
 
-async function loadUpdateStatus() {
+async function loadUpdateStatus(force = false) {
   try {
-    const res = await fetch("/api/update/latest");
+    const res = await fetch(force ? "/api/update/latest?force=1" : "/api/update/latest");
     if (res.ok) renderUpdateStatus(await res.json());
   } catch {}
 }
 
-async function checkAdminLocalUpdate() {
+async function checkAdminLocalUpdate(force = false) {
   try {
-    const res = await fetch(`${LOCAL_API}/api/local/check-update`);
+    const res = await fetch(force ? `${LOCAL_API}/api/local/check-update?force=1` : `${LOCAL_API}/api/local/check-update`);
     if (!res.ok) return;
     const u = await res.json();
     const banner = document.getElementById("adm-update-banner");
     const txt = document.getElementById("adm-update-text");
-    if (banner && u && u.ok && u.update_available && !u.is_host) {
-      if (txt) txt.textContent = `Nueva versión disponible en la PC madre (v${u.remote_version})`;
+    const canShow = u && u.ok && u.update_available && (!u.is_host || u.source === "github");
+    if (banner && canShow) {
+      const originLbl = u.source === "github" ? "GitHub" : "la PC madre";
+      if (txt) txt.textContent = `Nueva versión disponible en ${originLbl} (v${u.remote_version})`;
       banner.style.display = "flex";
     } else if (banner) {
       banner.style.display = "none";
@@ -2826,11 +2829,27 @@ document.getElementById("btn-upd-notify")?.addEventListener("click", async () =>
   }
 });
 
-document.getElementById("btn-adm-check-update")?.addEventListener("click", async () => {
-  setSrvMsg("upd-msg", "Buscando actualizaciones...");
-  await loadUpdateStatus();
+document.getElementById("btn-upd-sync-gh")?.addEventListener("click", async () => {
+  setSrvMsg("upd-msg", "Descargando último Release desde GitHub...");
   try {
-    const res = await fetch(`${LOCAL_API}/api/local/check-update`);
+    const res = await fetch("/api/update/sync-github", { method: "POST" });
+    const d = await res.json().catch(() => ({}));
+    if (res.ok) {
+      renderUpdateStatus(d);
+      setSrvMsg("upd-msg", `✓ Sincronizado v${d.version} desde GitHub (${(d.synced || []).join(", ").toUpperCase()}) y notificado en LAN.`, true);
+    } else {
+      setSrvMsg("upd-msg", d.detail || "No se pudo sincronizar desde GitHub.", false);
+    }
+  } catch {
+    setSrvMsg("upd-msg", "Error de conexión con GitHub.", false);
+  }
+});
+
+document.getElementById("btn-adm-check-update")?.addEventListener("click", async () => {
+  setSrvMsg("upd-msg", "Buscando actualizaciones (LAN y GitHub)...");
+  await loadUpdateStatus(true);
+  try {
+    const res = await fetch(`${LOCAL_API}/api/local/check-update?force=1`);
     if (!res.ok) {
       setSrvMsg("upd-msg", "No se pudo consultar la versión local.", false);
       return;
@@ -2838,14 +2857,16 @@ document.getElementById("btn-adm-check-update")?.addEventListener("click", async
     const u = await res.json();
     const banner = document.getElementById("adm-update-banner");
     const txt = document.getElementById("adm-update-text");
-    if (u && u.ok && u.update_available && !u.is_host) {
-      if (txt) txt.textContent = `Nueva versión disponible en la PC madre (v${u.remote_version})`;
+    const canShow = u && u.ok && u.update_available && (!u.is_host || u.source === "github");
+    if (canShow) {
+      const originLbl = u.source === "github" ? "GitHub" : "la PC madre";
+      if (txt) txt.textContent = `Nueva versión disponible en ${originLbl} (v${u.remote_version})`;
       if (banner) banner.style.display = "flex";
-      setSrvMsg("upd-msg", `Nueva versión disponible: v${u.remote_version} (actual v${u.local_version}).`, true);
+      setSrvMsg("upd-msg", `Nueva versión disponible en ${originLbl}: v${u.remote_version} (actual v${u.local_version}).`, true);
     } else if (u && u.ok) {
       setSrvMsg("upd-msg", `✓ Estás actualizado (v${u.local_version}).`, true);
     } else {
-      setSrvMsg("upd-msg", "No se pudo verificar con la PC madre.", false);
+      setSrvMsg("upd-msg", "No se pudo verificar.", false);
     }
   } catch {
     setSrvMsg("upd-msg", "No se pudo consultar la app local.", false);

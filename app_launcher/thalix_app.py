@@ -163,7 +163,38 @@ if str(APP_ROOT) not in sys.path:
 try:
     from version import APP_VERSION  # noqa: E402
 except Exception:
-    APP_VERSION = "7.0.0"
+    APP_VERSION = "7.1.0"
+
+GITHUB_REPO = os.environ.get("THALIX_GITHUB_REPO", "Steven9tp/thalix-vision").strip() or "Steven9tp/thalix-vision"
+_gh_pc_cache: dict[str, Any] = {"ts": 0.0, "data": None}
+
+
+def _fetch_github_pc_release(force: bool = False) -> dict[str, Any] | None:
+    now = time.time()
+    if not force and (now - float(_gh_pc_cache.get("ts") or 0.0)) < 300.0:
+        return _gh_pc_cache.get("data")
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+    req = urllib.request.Request(
+        url,
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "Thalix-Vision-Updater/7.1"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=3.5) as resp:
+            raw = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        tag = str(raw.get("tag_name") or "").strip().lstrip("vV")
+        notes = str(raw.get("body") or "").strip()[:240]
+        for a in raw.get("assets") or []:
+            aname = str(a.get("name") or "").lower()
+            dl = str(a.get("browser_download_url") or "").strip()
+            if aname.endswith(".exe") and dl:
+                parsed = {"available": True, "version": tag, "download_url": dl, "size": int(a.get("size") or 0), "notes": notes, "source": "github"}
+                _gh_pc_cache["ts"] = now
+                _gh_pc_cache["data"] = parsed
+                return parsed
+    except Exception:
+        _gh_pc_cache["ts"] = now - 240.0
+    return _gh_pc_cache.get("data")
 
 
 def _version_tuple(v: str) -> tuple[int, ...]:
@@ -978,34 +1009,59 @@ def _update_server_target() -> tuple[str, int]:
 
 
 @app.get("/api/local/check-update")
-async def local_check_update() -> JSONResponse:
+async def local_check_update(force: bool = False) -> JSONResponse:
     ip, port = _update_server_target()
+    is_host = _is_local_target_ip(ip)
+    lan_info: dict[str, Any] | None = None
     try:
-        with urllib.request.urlopen(f"http://{ip}:{port}/api/update/latest", timeout=3) as resp:
+        q = "?force=1" if force else ""
+        with urllib.request.urlopen(f"http://{ip}:{port}/api/update/latest{q}", timeout=3) as resp:
             data = json.loads(resp.read().decode("utf-8"))
+        pc_i = (data.get("targets") or {}).get("pc") or data
+        if pc_i.get("available"):
+            lan_info = {
+                "available": True,
+                "version": str(pc_i.get("version") or APP_VERSION),
+                "source": str(pc_i.get("source") or "lan"),
+                "download_url": str(pc_i.get("download_url") or f"http://{ip}:{port}/api/update/download/pc"),
+                "sha256": str(pc_i.get("sha256") or ""),
+                "size": int(pc_i.get("size") or 0),
+                "notes": str(pc_i.get("notes") or ""),
+            }
     except Exception:
+        lan_info = None
+
+    gh_info = await asyncio.to_thread(_fetch_github_pc_release, bool(force))
+    chosen: dict[str, Any] | None = lan_info
+    if gh_info and gh_info.get("available"):
+        if not chosen or _version_tuple(gh_info["version"]) > _version_tuple(chosen["version"]):
+            chosen = gh_info
+
+    if not chosen:
         return JSONResponse({
             "ok": False,
             "local_version": APP_VERSION,
             "remote_version": APP_VERSION,
             "update_available": False,
             "available": False,
-            "is_host": _is_local_target_ip(ip),
+            "source": "lan",
+            "is_host": is_host,
         })
-    pc_info = (data.get("targets") or {}).get("pc") or data
-    remote_ver = str(pc_info.get("version") or data.get("version") or APP_VERSION)
-    avail = bool(pc_info.get("available"))
-    upd_avail = avail and (_version_tuple(remote_ver) > _version_tuple(APP_VERSION))
+
+    remote_ver = str(chosen.get("version") or APP_VERSION)
+    upd_avail = bool(chosen.get("available")) and (_version_tuple(remote_ver) > _version_tuple(APP_VERSION))
     return JSONResponse({
         "ok": True,
         "local_version": APP_VERSION,
         "remote_version": remote_ver,
         "update_available": upd_avail,
-        "available": avail,
-        "sha256": str(pc_info.get("sha256") or ""),
-        "size": int(pc_info.get("size") or 0),
-        "notes": str(pc_info.get("notes") or ""),
-        "is_host": _is_local_target_ip(ip),
+        "available": True,
+        "source": str(chosen.get("source") or "lan"),
+        "download_url": str(chosen.get("download_url") or ""),
+        "sha256": str(chosen.get("sha256") or ""),
+        "size": int(chosen.get("size") or 0),
+        "notes": str(chosen.get("notes") or ""),
+        "is_host": is_host,
     })
 
 
@@ -1014,16 +1070,28 @@ async def local_apply_update() -> JSONResponse:
     import hashlib as _hashlib
 
     ip, port = _update_server_target()
+    dl_url = ""
+    expected_sha = ""
+    lan_ver = "0.0.0"
     try:
         with urllib.request.urlopen(f"http://{ip}:{port}/api/update/latest", timeout=4) as resp:
             meta = json.loads(resp.read().decode("utf-8"))
+        pc_info = (meta.get("targets") or {}).get("pc") or meta
+        if pc_info.get("available"):
+            lan_ver = str(pc_info.get("version") or "0.0.0")
+            raw_dl = str(pc_info.get("download_url") or "/api/update/download/pc")
+            dl_url = raw_dl if raw_dl.startswith(("http://", "https://")) else f"http://{ip}:{port}{raw_dl}"
+            expected_sha = str(pc_info.get("sha256") or "").strip().lower()
     except Exception:
-        raise HTTPException(status_code=503, detail="No se pudo consultar la actualización en el servidor.")
+        pass
 
-    pc_info = (meta.get("targets") or {}).get("pc") or meta
-    if not pc_info.get("available"):
-        raise HTTPException(status_code=404, detail="El servidor no tiene un instalador disponible.")
-    expected_sha = str(pc_info.get("sha256") or "").strip().lower()
+    gh_info = await asyncio.to_thread(_fetch_github_pc_release, False)
+    if gh_info and gh_info.get("available") and (_version_tuple(gh_info["version"]) > _version_tuple(lan_ver)):
+        dl_url = str(gh_info["download_url"])
+        expected_sha = ""
+
+    if not dl_url:
+        raise HTTPException(status_code=404, detail="No hay instalador disponible en LAN ni en GitHub.")
 
     upd_dir = USER_STATE_DIR / "data" / "updates"
     upd_dir.mkdir(parents=True, exist_ok=True)
@@ -1032,7 +1100,8 @@ async def local_apply_update() -> JSONResponse:
 
     def _download() -> str:
         h = _hashlib.sha256()
-        with urllib.request.urlopen(f"http://{ip}:{port}/api/update/download/pc", timeout=60) as r:
+        req = urllib.request.Request(dl_url, headers={"User-Agent": "Thalix-Vision-Updater/7.1"})
+        with urllib.request.urlopen(req, timeout=120) as r:
             with tmp_exe.open("wb") as out:
                 while True:
                     chunk = r.read(256 * 1024)

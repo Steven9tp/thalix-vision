@@ -468,7 +468,7 @@
                 <div class="row-actions">
                   <button type="button" class="btn-outline" data-go-bg>Segundo plano</button>
                   <button type="button" class="btn-outline" id="btn-cli-check-update">Buscar actualizaciones</button>
-                  <span id="cli-app-ver" style="font-size:0.78rem;color:#71717a;margin-left:auto;">v6.0.2</span>
+                  <span id="cli-app-ver" style="font-size:0.78rem;color:#71717a;margin-left:auto;">v7.1.0</span>
                 </div>
                 <div class="feedback" id="cli-sys-msg"></div>
               </div>
@@ -835,7 +835,7 @@
       const msgEl = $('cli-sys-msg');
       if (manual && msgEl) { msgEl.textContent = 'Buscando actualizaciones...'; msgEl.className = 'feedback'; }
       try {
-        const u = await api('/api/local/check-update');
+        const u = await api(manual ? '/api/local/check-update?force=1' : '/api/local/check-update');
         const banner = $('cli-update-banner');
         const txt = $('cli-update-text');
         const verEl = $('cli-app-ver');

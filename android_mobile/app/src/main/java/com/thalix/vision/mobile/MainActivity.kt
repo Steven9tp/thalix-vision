@@ -398,15 +398,32 @@ class MainActivity : AppCompatActivity() {
                         try {
                             val updDir = File(cacheDir, "updates").apply { mkdirs() }
                             val apkFile = File(updDir, "Thalix_Vision_Movil.apk")
-                            val conn = (URL(downloadUrl).openConnection() as HttpURLConnection).apply {
-                                connectTimeout = 8000
-                                readTimeout = 60000
-                                requestMethod = "GET"
+                            var currentUrl = URL(downloadUrl)
+                            var conn: HttpURLConnection? = null
+                            for (hop in 0 until 6) {
+                                val c = (currentUrl.openConnection() as HttpURLConnection).apply {
+                                    connectTimeout = 10000
+                                    readTimeout = 90000
+                                    requestMethod = "GET"
+                                    instanceFollowRedirects = false
+                                    setRequestProperty("User-Agent", "Thalix-Vision-Android/7.1")
+                                }
+                                val code = c.responseCode
+                                if (code in listOf(301, 302, 303, 307, 308)) {
+                                    val loc = c.getHeaderField("Location") ?: throw Exception("Empty redirect")
+                                    c.disconnect()
+                                    currentUrl = URL(currentUrl, loc)
+                                    continue
+                                }
+                                conn = c
+                                break
                             }
-                            if (conn.responseCode != 200) throw Exception("HTTP ${conn.responseCode}")
-                            conn.inputStream.use { inp ->
+                            val finalConn = conn ?: throw Exception("Too many redirects")
+                            if (finalConn.responseCode != 200) throw Exception("HTTP ${finalConn.responseCode}")
+                            finalConn.inputStream.use { inp ->
                                 apkFile.outputStream().use { out -> inp.copyTo(out) }
                             }
+                            finalConn.disconnect()
                             runOnUiThread {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
                                     pendingInstallApk = apkFile

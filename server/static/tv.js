@@ -1149,7 +1149,9 @@
       ? window.ThalixAndroidTV.getAppVersion()
       : "6.0.1";
     if (tvInfo && tvInfo.available && cmpVer(tvInfo.version, localVer) > 0) {
-      tvPendingUpdateUrl = `${window.location.origin}${tvInfo.download_url}`;
+      tvPendingUpdateUrl = /^https?:\/\//i.test(tvInfo.download_url)
+        ? tvInfo.download_url
+        : `${window.location.origin}${tvInfo.download_url}`;
       if (pill) { pill.textContent = `Actualizar v${tvInfo.version}`; pill.hidden = false; }
       if (opt) { opt.hidden = false; opt.style.background = "#ffffff"; opt.style.color = "#111111"; }
       if (lbl) lbl.textContent = "Instalar actualización";
@@ -1176,7 +1178,7 @@
       drawerMsg.textContent = "Buscando actualizaciones...";
     }
     try {
-      const r = await fetch("/api/update/latest");
+      const r = await fetch(manual ? "/api/update/latest?force=1" : "/api/update/latest");
       if (r.ok) applyTvUpdateInfo(await r.json(), manual);
     } catch {
       if (manual && drawerMsg) {

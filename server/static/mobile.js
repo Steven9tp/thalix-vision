@@ -1271,7 +1271,9 @@
     if (vCli) vCli.textContent = `v${localVer}`;
     if (vAdm) vAdm.textContent = `v${localVer}`;
     if (info && info.available && cmpMobVer(info.version, localVer) > 0) {
-      mobPendingUpdateUrl = `${window.location.origin}${info.download_url}`;
+      mobPendingUpdateUrl = /^https?:\/\//i.test(info.download_url)
+        ? info.download_url
+        : `${window.location.origin}${info.download_url}`;
       if (txt) txt.textContent = `Actualización disponible (v${info.version})`;
       if (banner) banner.hidden = false;
       if (manual) showMobToast(`Actualización v${info.version} disponible`);
@@ -1284,7 +1286,7 @@
   async function checkMobUpdate(manual = false) {
     if (manual) showMobToast("Buscando actualizaciones...");
     try {
-      const d = await api("/api/update/latest");
+      const d = await api(manual ? "/api/update/latest?force=1" : "/api/update/latest");
       applyMobUpdateInfo(d, manual);
     } catch (_) {
       if (manual) showMobToast("No se pudo verificar con el servidor", true);
