@@ -675,7 +675,9 @@ class ScreenShareService : Service() {
     private fun sendVideoPayloadToSfu(payload: ByteArray, mySfuGen: Long): Boolean {
         if (!sfuConnected.get() || sfuGen.get() != mySfuGen) return false
         val ws = sfuWebSocket ?: return false
-        if (ws.queueSize() >= 400_000L) return false
+        val isKey = payload.size > 4 && containsSpsNal(payload)
+        val maxQueue = if (isKey) 96_000L else 32_000L
+        if (ws.queueSize() >= maxQueue) return false
         val pkt = ByteArray(5 + payload.size)
         pkt[0] = 0x01
         val ts = (System.currentTimeMillis() - streamStartMs).toInt()
@@ -716,13 +718,18 @@ class ScreenShareService : Service() {
 
                 val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, encW, encH).apply {
                     setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                    setInteger(MediaFormat.KEY_BIT_RATE, 2_000_000)
+                    setInteger(MediaFormat.KEY_BIT_RATE, 1_800_000)
                     setInteger(MediaFormat.KEY_FRAME_RATE, 30)
-                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                    setInteger(MediaFormat.KEY_PRIORITY, 0)
                     setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 250_000L)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
                     }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        try { setInteger(MediaFormat.KEY_LATENCY, 0) } catch (_: Exception) {}
+                    }
+                    try { setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR) } catch (_: Exception) {}
                 }
                 val newCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
                 newCodec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -987,7 +994,7 @@ class ScreenShareService : Service() {
                 .addMatchingUsage(AudioAttributes.USAGE_GAME)
                 .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
                 .build()
-            val sampleRate = if (useSfuBinary) 48000 else 16000
+            val sampleRate = if (useSfuBinary) 24000 else 16000
             val format = AudioFormat.Builder()
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                 .setSampleRate(sampleRate)
@@ -996,7 +1003,7 @@ class ScreenShareService : Service() {
             val minBuf = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             val rec = AudioRecord.Builder()
                 .setAudioFormat(format)
-                .setBufferSizeInBytes(max(minBuf, if (useSfuBinary) 7680 else 4096))
+                .setBufferSizeInBytes(max(minBuf, if (useSfuBinary) 3840 else 4096))
                 .setAudioPlaybackCaptureConfig(config)
                 .build()
             if (rec.state != AudioRecord.STATE_INITIALIZED) {
@@ -1007,7 +1014,7 @@ class ScreenShareService : Service() {
             audioStreaming = true
             rec.startRecording()
             audioThread = Thread {
-                val chunkBytes = if (useSfuBinary) 960 * 2 else 640 * 2
+                val chunkBytes = if (useSfuBinary) 480 * 2 else 640 * 2
                 val buf = ByteArray(chunkBytes)
                 try {
                     while (audioStreaming && isRunning) {
@@ -1015,9 +1022,9 @@ class ScreenShareService : Service() {
                         if (read > 0) {
                             if (useSfuBinary) {
                                 val sws = sfuWebSocket
-                                if (sfuConnected.get() && sws != null && sws.queueSize() < 120_000L && read == chunkBytes) {
+                                if (sfuConnected.get() && sws != null && sws.queueSize() < 64_000L && read == chunkBytes) {
                                     val pkt = ByteArray(5 + read)
-                                    pkt[0] = 0x02
+                                    pkt[0] = 0x03
                                     val ts = (System.currentTimeMillis() - streamStartMs).toInt()
                                     pkt[1] = ((ts ushr 24) and 0xFF).toByte()
                                     pkt[2] = ((ts ushr 16) and 0xFF).toByte()

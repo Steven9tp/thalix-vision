@@ -4,8 +4,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
+use tokio::net::TcpStream;
 use tokio::sync::mpsc;
-use tokio_tungstenite::connect_async;
+use tokio_tungstenite::client_async;
 use tokio_tungstenite::tungstenite::Message;
 use windows::core::{Interface, GUID, VARIANT};
 use windows::Win32::Foundation::E_ACCESSDENIED;
@@ -105,33 +106,47 @@ fn bgra_to_nv12(
     nv12.resize(y_size + uv_size, 0);
     let (y_plane, uv_plane) = nv12.split_at_mut(y_size);
 
-    for dy in 0..dst_h {
-        let sy = (dy * src_h) / dst_h;
-        let row_off = sy * src_stride;
-        let y_row = dy * dst_w;
-        for dx in 0..dst_w {
-            let sx = (dx * src_w) / dst_w;
-            let p = row_off + sx * 4;
-            let b = bgra[p] as i32;
-            let g = bgra[p + 1] as i32;
-            let r = bgra[p + 2] as i32;
-            let y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-            y_plane[y_row + dx] = y.clamp(0, 255) as u8;
-        }
-    }
+    // Precompute pixel coordinate LUTs (eliminates millions of integer divisions per frame)
+    let sx_lut: Vec<usize> = (0..dst_w).map(|dx| ((dx * src_w) / dst_w) * 4).collect();
+    let sy_lut: Vec<usize> = (0..dst_h).map(|dy| ((dy * src_h) / dst_h) * src_stride).collect();
 
     for dy in (0..dst_h).step_by(2) {
-        let sy = (dy * src_h) / dst_h;
-        let row_off = sy * src_stride;
+        let row0 = sy_lut[dy];
+        let row1 = sy_lut[dy + 1];
+        let y_row0 = dy * dst_w;
+        let y_row1 = (dy + 1) * dst_w;
         let uv_row = (dy / 2) * dst_w;
+
         for dx in (0..dst_w).step_by(2) {
-            let sx = (dx * src_w) / dst_w;
-            let p = row_off + sx * 4;
-            let b = bgra[p] as i32;
-            let g = bgra[p + 1] as i32;
-            let r = bgra[p + 2] as i32;
-            let u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-            let v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+            let x0 = sx_lut[dx];
+            let x1 = sx_lut[dx + 1];
+
+            let p00 = row0 + x0;
+            let b00 = bgra[p00] as i32;
+            let g00 = bgra[p00 + 1] as i32;
+            let r00 = bgra[p00 + 2] as i32;
+            y_plane[y_row0 + dx] = (((66 * r00 + 129 * g00 + 25 * b00 + 128) >> 8) + 16).clamp(0, 255) as u8;
+
+            let p01 = row0 + x1;
+            let b01 = bgra[p01] as i32;
+            let g01 = bgra[p01 + 1] as i32;
+            let r01 = bgra[p01 + 2] as i32;
+            y_plane[y_row0 + dx + 1] = (((66 * r01 + 129 * g01 + 25 * b01 + 128) >> 8) + 16).clamp(0, 255) as u8;
+
+            let p10 = row1 + x0;
+            let b10 = bgra[p10] as i32;
+            let g10 = bgra[p10 + 1] as i32;
+            let r10 = bgra[p10 + 2] as i32;
+            y_plane[y_row1 + dx] = (((66 * r10 + 129 * g10 + 25 * b10 + 128) >> 8) + 16).clamp(0, 255) as u8;
+
+            let p11 = row1 + x1;
+            let b11 = bgra[p11] as i32;
+            let g11 = bgra[p11 + 1] as i32;
+            let r11 = bgra[p11 + 2] as i32;
+            y_plane[y_row1 + dx + 1] = (((66 * r11 + 129 * g11 + 25 * b11 + 128) >> 8) + 16).clamp(0, 255) as u8;
+
+            let u = ((-38 * r00 - 74 * g00 + 112 * b00 + 128) >> 8) + 128;
+            let v = ((112 * r00 - 94 * g00 - 18 * b00 + 128) >> 8) + 128;
             uv_plane[uv_row + dx] = u.clamp(0, 255) as u8;
             uv_plane[uv_row + dx + 1] = v.clamp(0, 255) as u8;
         }
@@ -274,6 +289,7 @@ struct DxgiCapturer {
     context: ID3D11DeviceContext,
     dupl: IDXGIOutputDuplication,
     staging: Option<ID3D11Texture2D>,
+    bgra_buf: Vec<u8>,
     width: u32,
     height: u32,
 }
@@ -308,12 +324,13 @@ impl DxgiCapturer {
             context,
             dupl,
             staging: None,
+            bgra_buf: Vec::new(),
             width: desc.ModeDesc.Width,
             height: desc.ModeDesc.Height,
         })
     }
 
-    unsafe fn grab_bgra(&mut self, timeout_ms: u32) -> Result<Option<(Vec<u8>, usize)>, windows::core::Error> {
+    unsafe fn grab_bgra(&mut self, timeout_ms: u32) -> Result<Option<usize>, windows::core::Error> {
         let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
         match self.dupl.AcquireNextFrame(timeout_ms, &mut frame_info, &mut resource) {
@@ -322,7 +339,7 @@ impl DxgiCapturer {
             Err(e) => return Err(e),
         }
 
-        let res = (|| -> windows::core::Result<Option<(Vec<u8>, usize)>> {
+        let res = (|| -> windows::core::Result<Option<usize>> {
             let tex: ID3D11Texture2D = resource.unwrap().cast()?;
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             tex.GetDesc(&mut desc);
@@ -348,10 +365,12 @@ impl DxgiCapturer {
                 .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
             let stride = mapped.RowPitch as usize;
             let total = stride * (self.height as usize);
-            let mut out = vec![0u8; total];
-            ptr::copy_nonoverlapping(mapped.pData as *const u8, out.as_mut_ptr(), total);
+            if self.bgra_buf.len() != total {
+                self.bgra_buf.resize(total, 0);
+            }
+            ptr::copy_nonoverlapping(mapped.pData as *const u8, self.bgra_buf.as_mut_ptr(), total);
             self.context.Unmap(staging, 0);
-            Ok(Some((out, stride)))
+            Ok(Some(stride))
         })();
 
         let _ = self.dupl.ReleaseFrame();
@@ -403,10 +422,10 @@ fn spawn_video_thread(
                 let need_kf = keyframe_flag.swap(false, Ordering::AcqRel)
                     || last_kf.elapsed() >= Duration::from_secs(2);
 
-                match cap.grab_bgra(16) {
-                    Ok(Some((bgra, stride))) => {
+                match cap.grab_bgra(12) {
+                    Ok(Some(stride)) => {
                         bgra_to_nv12(
-                            &bgra,
+                            &cap.bgra_buf,
                             stride,
                             cap.width as usize,
                             cap.height as usize,
@@ -507,7 +526,7 @@ fn spawn_audio_thread(
             let init_res = audio_client.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
                 AUDCLNT_STREAMFLAGS_LOOPBACK,
-                400_000, // 40ms buffer
+                200_000, // 20ms low-latency buffer
                 0,
                 mix_ptr,
                 None,
@@ -535,7 +554,7 @@ fn spawn_audio_thread(
             let step = src_rate as f64 / 48000.0;
 
             while !stop_flag.load(Ordering::Relaxed) && audio_enabled.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(10));
+                std::thread::sleep(Duration::from_millis(4));
                 loop {
                     let Ok(pkt_len) = capture_client.GetNextPacketSize() else {
                         break;
@@ -620,25 +639,43 @@ async fn main() {
         std::process::exit(1);
     }
 
-    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(32);
+    let (vid_tx, mut vid_rx) = mpsc::channel::<Vec<u8>>(2);
+    let (aud_tx, mut aud_rx) = mpsc::channel::<Vec<u8>>(12);
     let keyframe_flag = Arc::new(AtomicBool::new(true));
     let audio_enabled = Arc::new(AtomicBool::new(false));
     let stop_flag = Arc::new(AtomicBool::new(false));
 
     spawn_video_thread(
         cfg.clone(),
-        tx.clone(),
+        vid_tx,
         Arc::clone(&keyframe_flag),
         Arc::clone(&stop_flag),
     );
     spawn_audio_thread(
-        tx.clone(),
+        aud_tx,
         Arc::clone(&audio_enabled),
         Arc::clone(&stop_flag),
     );
 
+    let host_port = cfg
+        .url
+        .strip_prefix("ws://")
+        .or_else(|| cfg.url.strip_prefix("wss://"))
+        .unwrap_or(&cfg.url)
+        .split('/')
+        .next()
+        .unwrap_or("127.0.0.1:8081")
+        .to_string();
+
     while !stop_flag.load(Ordering::Relaxed) {
-        match connect_async(&cfg.url).await {
+        let tcp_res = TcpStream::connect(&host_port).await;
+        let Ok(tcp) = tcp_res else {
+            audio_enabled.store(false, Ordering::Release);
+            tokio::time::sleep(Duration::from_millis(1000)).await;
+            continue;
+        };
+        let _ = tcp.set_nodelay(true);
+        match client_async(&cfg.url, tcp).await {
             Ok((ws_stream, _)) => {
                 keyframe_flag.store(true, Ordering::Release);
                 let (mut ws_tx, mut ws_rx) = ws_stream.split();
@@ -667,7 +704,13 @@ async fn main() {
                     }
                 });
 
-                while let Some(pkt) = rx.recv().await {
+                loop {
+                    let pkt = tokio::select! {
+                        biased;
+                        Some(a) = aud_rx.recv() => a,
+                        Some(v) = vid_rx.recv() => v,
+                        else => break,
+                    };
                     if ws_tx.send(Message::Binary(pkt)).await.is_err() {
                         break;
                     }
@@ -677,7 +720,7 @@ async fn main() {
             }
             Err(_) => {
                 audio_enabled.store(false, Ordering::Release);
-                tokio::time::sleep(Duration::from_millis(1200)).await;
+                tokio::time::sleep(Duration::from_millis(1000)).await;
             }
         }
     }

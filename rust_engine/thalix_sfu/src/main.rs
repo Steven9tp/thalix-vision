@@ -5,7 +5,7 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use audiopus::coder::Encoder as OpusEncoder;
-use audiopus::{Application, Channels, SampleRate};
+use audiopus::{Application, Bitrate, Channels, SampleRate};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -405,7 +405,7 @@ async fn subscribe_handler(
         let mut last_pli = Instant::now() - Duration::from_secs(5);
         let mut rtcp_buf = vec![0u8; 1500];
         while let Ok((pkts, _)) = video_sender.read(&mut rtcp_buf).await {
-            if !pkts.is_empty() && last_pli.elapsed() >= Duration::from_millis(350) {
+            if !pkts.is_empty() && last_pli.elapsed() >= Duration::from_millis(180) {
                 last_pli = Instant::now();
                 ch_for_rtcp.send_cmd(r#"{"type":"keyframe"}"#).await;
             }
@@ -493,15 +493,7 @@ async fn subscribe_handler(
     if let Some(kf) = channel.last_keyframe.lock().await.clone() {
         let vt = Arc::clone(&channel.video_track);
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(180)).await;
-            let _ = vt
-                .write_sample(&Sample {
-                    data: kf.clone(),
-                    duration: Duration::from_millis(33),
-                    ..Default::default()
-                })
-                .await;
-            tokio::time::sleep(Duration::from_millis(520)).await;
+            tokio::time::sleep(Duration::from_millis(60)).await;
             let _ = vt
                 .write_sample(&Sample {
                     data: kf,
@@ -572,6 +564,16 @@ async fn handle_ingest_ws(socket: WebSocket, pc_id: String, state: Arc<AppState>
 
     let mut opus_encoder =
         OpusEncoder::new(SampleRate::Hz48000, Channels::Mono, Application::LowDelay).ok();
+    if let Some(ref mut enc) = opus_encoder {
+        let _ = enc.set_bitrate(Bitrate::BitsPerSecond(48_000));
+        let _ = enc.set_inband_fec(true);
+    }
+    let mut opus_encoder_24k =
+        OpusEncoder::new(SampleRate::Hz24000, Channels::Mono, Application::LowDelay).ok();
+    if let Some(ref mut enc) = opus_encoder_24k {
+        let _ = enc.set_bitrate(Bitrate::BitsPerSecond(48_000));
+        let _ = enc.set_inband_fec(true);
+    }
     let mut opus_out = vec![0u8; 4000];
     let mut pcm_buf: Vec<i16> = Vec::with_capacity(960);
     let mut last_video_ts: Option<u32> = None;
@@ -624,18 +626,23 @@ async fn handle_ingest_ws(socket: WebSocket, pc_id: String, state: Arc<AppState>
                             ..Default::default()
                         })
                         .await;
-                } else if kind == 0x02 {
+                } else if kind == 0x02 || kind == 0x03 {
                     let is_target =
                         state.audio_pc_id.read().await.as_deref() == Some(pc_id.as_str());
                     if !is_target {
                         continue;
                     }
-                    if let Some(enc) = opus_encoder.as_mut() {
+                    let (enc_opt, frame_samples) = if kind == 0x03 {
+                        (opus_encoder_24k.as_mut(), 480usize)
+                    } else {
+                        (opus_encoder.as_mut(), 960usize)
+                    };
+                    if let Some(enc) = enc_opt {
                         pcm_buf.clear();
                         for chunk in payload.chunks_exact(2) {
                             pcm_buf.push(i16::from_le_bytes([chunk[0], chunk[1]]));
                         }
-                        for frame in pcm_buf.chunks_exact(960) {
+                        for frame in pcm_buf.chunks_exact(frame_samples) {
                             if let Ok(len) = enc.encode(frame, &mut opus_out) {
                                 channel.audio_frames.fetch_add(1, Ordering::Relaxed);
                                 let _ = channel

@@ -116,6 +116,10 @@
     pc.ontrack = (ev) => {
       const cur = peers.get(pcId);
       if (!cur || cur.pc !== pc) return;
+      if (ev.receiver) {
+        try { if ("playoutDelayHint" in ev.receiver) ev.receiver.playoutDelayHint = 0.0; } catch (_) {}
+        try { if ("jitterBufferTarget" in ev.receiver) ev.receiver.jitterBufferTarget = 0; } catch (_) {}
+      }
       if (ev.track) {
         remoteStream.addTrack(ev.track);
       }
@@ -195,7 +199,7 @@
               latest.stallCount = 0;
             } else {
               latest.stallCount += 1;
-              if (latest.stallCount === 2) {
+              if (latest.stallCount === 1) {
                 fetch(`/api/webrtc/keyframe/${encodeURIComponent(pcId)}`, {
                   method: "POST",
                   credentials: "same-origin",
@@ -206,7 +210,7 @@
             }
           }
         } catch (_) {}
-      }, 4000);
+      }, 2000);
     } catch (_) {
       scheduleRetry(pcId, 3000);
     }

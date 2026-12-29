@@ -480,7 +480,7 @@ async def run_agent(
                             try:
                                 if _rust_capture_alive():
                                     now_mono = time.monotonic()
-                                    if (now_mono - last_frame_sent_mono) >= 2.0:
+                                    if (now_mono - last_frame_sent_mono) >= 6.0:
                                         img, frame_hash, _ = grab_screen_image(sct)
                                         b64, fmt = await asyncio.to_thread(
                                             encode_screen_frame, img, min(960, max_width), 62, False
