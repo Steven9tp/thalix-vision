@@ -163,7 +163,7 @@ if str(APP_ROOT) not in sys.path:
 try:
     from version import APP_VERSION  # noqa: E402
 except Exception:
-    APP_VERSION = "6.0.1"
+    APP_VERSION = "6.0.2"
 
 
 def _version_tuple(v: str) -> tuple[int, ...]:

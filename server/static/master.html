@@ -582,20 +582,39 @@
           </section>
         </div>
 
-        <!-- SUB-PESTAÑA 3: API PNL -->
-        <div id="adm-pane-pnl" hidden>
-          <section class="panel-card" style="max-width: 820px;">
+        <!-- SUB-PESTAÑA 3: API STOCK Y PNL -->
+        <div id="adm-pane-pnl" class="section-grid-2" hidden>
+          <section class="panel-card">
+            <div class="card-header-clean">
+              <h3>API Única de Stock (Ambas Empresas)</h3>
+            </div>
+            <div class="field-group">
+              <label for="stock-global-url">URL Stock (se proyecta en todas las TVs)</label>
+              <input id="stock-global-url" type="text" class="modal-input" placeholder="http://192.168.0.104:7878/api/productos" />
+            </div>
+            <div class="field-group">
+              <label for="stock-global-key">Token / API Key (opcional)</label>
+              <input id="stock-global-key" type="password" class="modal-input" placeholder="Opcional" />
+            </div>
+            <div class="btn-row">
+              <button id="btn-save-stock-api" type="button" class="btn-action btn-cyan">Guardar Stock</button>
+              <button id="btn-test-stock-api" type="button" class="btn-action btn-slate">Probar conexión</button>
+            </div>
+            <div id="stock-api-msg" class="modal-msg" style="font-weight: 600;"></div>
+          </section>
+
+          <section class="panel-card">
             <div class="card-header-clean" style="flex-wrap: wrap; gap: 6px;">
-              <h3>Empresas — API PnL y Stock</h3>
+              <h3>API Gráfica y PnL (Propia de cada PC)</h3>
               <div style="display: flex; gap: 6px; flex-wrap: wrap;">
                 <button id="btn-preset-agencia" type="button" class="btn-mini btn-slate">Por IP ({ip})</button>
                 <button id="btn-preset-agencia-user" type="button" class="btn-mini btn-slate">Por Usuario ({user})</button>
-                <button id="btn-add-pnl-company" type="button" class="btn-mini btn-slate">+ Agregar empresa</button>
+                <button id="btn-add-pnl-company" type="button" class="btn-mini btn-slate">+ Agregar</button>
               </div>
             </div>
-            <div id="pnl-companies-list" style="display: flex; flex-direction: column; gap: 8px; max-height: 360px; overflow-y: auto;"></div>
+            <div id="pnl-companies-list" style="display: flex; flex-direction: column; gap: 8px; max-height: 280px; overflow-y: auto;"></div>
             <div class="btn-row">
-              <button id="btn-save-pnl-api" type="button" class="btn-action btn-cyan">Guardar empresas</button>
+              <button id="btn-save-pnl-api" type="button" class="btn-action btn-cyan">Guardar PnL</button>
             </div>
             <div id="pnl-api-msg" class="modal-msg" style="font-weight: 600;"></div>
           </section>
@@ -620,7 +639,7 @@
             <div style="display: flex; flex-direction: column; gap: 8px;">
               <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
                 <strong style="font-size: 0.9rem;">Actualizaciones en red (LAN)</strong>
-                <span id="upd-server-ver" class="pill pill-clock">v6.0.1</span>
+                <span id="upd-server-ver" class="pill pill-clock">v6.0.2</span>
               </div>
               <div style="font-size: 0.78rem; color: #52525b; display: flex; flex-direction: column; gap: 3px;">
                 <span id="upd-status-pc">PC (.exe): —</span>

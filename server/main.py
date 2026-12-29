@@ -40,7 +40,7 @@ from auth import AuthManager  # noqa: E402
 try:
     from version import APP_VERSION  # noqa: E402
 except Exception:
-    APP_VERSION = "6.0.1"
+    APP_VERSION = "6.0.2"
 
 UPDATES_DIR = DATA_DIR / "updates"
 UPDATES_DIR.mkdir(parents=True, exist_ok=True)
@@ -1602,6 +1602,12 @@ def _candidate_unified_stock_bases(comps: list[dict[str, Any]]) -> tuple[list[st
         if b and b.startswith(("http://", "https://")) and b not in target and (not exclude or b not in exclude):
             target.append(b)
 
+    global_stock = str(pnl_api_config.get("stock_api_url") or "").strip()
+    if global_stock and "{ip}" not in global_stock:
+        orig_g = _origin_of_url(global_stock)
+        if orig_g:
+            _add(primaries, orig_g)
+
     for c in comps:
         u = str(c.get("stock_api_url") or "").strip()
         if u and "{ip}" not in u:
@@ -1664,7 +1670,7 @@ async def _refresh_company_stock_once(force_broadcast: bool = False) -> bool:
     if unified_comps:
         primaries, backups = _candidate_unified_stock_bases(unified_comps)
         primary_set = set(primaries)
-        api_key = str(unified_comps[0].get("api_key") or "")
+        api_key = str(pnl_api_config.get("stock_api_key") or unified_comps[0].get("api_key") or "")
         had_prev_products = any(bool((stock_company_cache.get(str(c.get("id") or "")) or {}).get("products")) for c in unified_comps)
 
         raw_prods: list[dict[str, Any]] | None = None
@@ -2502,6 +2508,8 @@ class PnlCompanyConfig(BaseModel):
 
 class PnlApiConfigRequest(BaseModel):
     companies: list[PnlCompanyConfig] | None = None
+    stock_api_url: str | None = None
+    stock_api_key: str | None = None
     api_url: str = ""
     api_key: str = ""
     company1_name: str = "Empresa 1"
@@ -3413,6 +3421,24 @@ async def api_set_my_pnl_apis(payload: SelfPnlApisRequest, request: Request) -> 
     })
 
 
+@app.post("/api/stock/test")
+async def api_test_stock(request: Request) -> JSONResponse:
+    require_session(request, {"admin"})
+    ok = await _refresh_company_stock_once(force_broadcast=True)
+    ag = stock_company_cache.get("agencia") or {}
+    bk = stock_company_cache.get("backster") or {}
+    ag_cnt = len(ag.get("products") or [])
+    bk_cnt = len(bk.get("variant_groups") or bk.get("products") or [])
+    return JSONResponse({
+        "ok": True,
+        "connected": bool(ok),
+        "agencia_count": ag_cnt,
+        "backster_count": bk_cnt,
+        "working_base": stock_working_base,
+        "failover_active": stock_failover_active,
+    })
+
+
 @app.get("/api/pnl/config")
 async def api_get_pnl_config(request: Request) -> JSONResponse:
     require_session(request, {"admin"})
@@ -3432,6 +3458,10 @@ async def api_get_pnl_config(request: Request) -> JSONResponse:
 async def api_set_pnl_config(payload: PnlApiConfigRequest, request: Request) -> JSONResponse:
     require_session(request, {"admin"})
     global pnl_api_config
+    prev_stock_url = str(pnl_api_config.get("stock_api_url") or "")
+    prev_stock_key = str(pnl_api_config.get("stock_api_key") or "")
+    new_stock_url = prev_stock_url if payload.stock_api_url is None else payload.stock_api_url.strip()[:400]
+    new_stock_key = prev_stock_key if payload.stock_api_key is None else payload.stock_api_key.strip()[:250]
     if payload.companies is not None and len(payload.companies) > 0:
         new_comps = []
         for idx, c in enumerate(payload.companies[:12]):
@@ -3445,11 +3475,18 @@ async def api_set_pnl_config(payload: PnlApiConfigRequest, request: Request) -> 
             })
         pnl_api_config = {
             "poll_interval": max(2, min(int(payload.poll_interval or 3), 300)),
+            "stock_api_url": new_stock_url,
+            "stock_api_key": new_stock_key,
             "companies": new_comps,
         }
+    elif payload.stock_api_url is not None or payload.stock_api_key is not None:
+        pnl_api_config["stock_api_url"] = new_stock_url
+        pnl_api_config["stock_api_key"] = new_stock_key
     else:
         pnl_api_config = {
             "poll_interval": max(2, min(int(payload.poll_interval or 3), 300)),
+            "stock_api_url": new_stock_url,
+            "stock_api_key": new_stock_key,
             "companies": [
                 {"id": "comp-1", "name": (payload.company1_name.strip() or "Empresa 1")[:30], "api_url": payload.api_url.strip()[:400], "api_key": payload.api_key.strip()[:250]},
                 {"id": "comp-2", "name": (payload.company2_name.strip() or "Empresa 2")[:30], "api_url": "", "api_key": ""},
@@ -3460,6 +3497,7 @@ async def api_set_pnl_config(payload: PnlApiConfigRequest, request: Request) -> 
     stock_working_base = ""
     stock_primary_base = ""
     stock_failover_active = False
+    await _refresh_company_stock_once(force_broadcast=True)
 
     if any(c.get("api_url") for c in pnl_api_config["companies"]):
         await _refresh_external_pnl_once(force_broadcast=True)

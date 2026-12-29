@@ -400,7 +400,6 @@
             <div class="settings-tabs">
               <button type="button" class="settings-tab active" data-clitab="server">Servidor</button>
               <button type="button" class="settings-tab" data-clitab="device">Equipo y calidad</button>
-              <button type="button" class="settings-tab" data-clitab="apis">Mis APIs</button>
               <button type="button" class="settings-tab" data-clitab="system">Sistema</button>
             </div>
 
@@ -453,31 +452,6 @@
               </div>
             </div>
 
-            <div id="cli-pane-apis" hidden>
-              <div class="card" style="max-width: 760px;">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-                  <h3 class="card-title">Mis APIs (PnL)</h3>
-                  <div class="row-actions">
-                    <button type="button" class="btn-outline" id="btn-cli-preset-api">Plantilla (:7878)</button>
-                    <button type="button" class="btn-outline" id="btn-cli-add-api">+ Agregar API</button>
-                  </div>
-                </div>
-                <label class="toggle-row">
-                  <span class="toggle-title">Mostrar gráfica PnL</span>
-                  <span class="switch"><input type="checkbox" id="cli-pnl-enabled" checked /><span></span></span>
-                </label>
-                <div class="field-group">
-                  <label for="cli-pnl-worker">Alias / Usuario (PnL)</label>
-                  <input id="cli-pnl-worker" type="text" placeholder="Usuario o asesor" />
-                </div>
-                <div id="cli-apis-list" style="display:flex;flex-direction:column;gap:10px;"></div>
-                <div class="row-actions">
-                  <button type="button" class="btn-primary" id="btn-cli-save-apis">Guardar APIs</button>
-                </div>
-                <div class="feedback" id="cli-apis-msg"></div>
-              </div>
-            </div>
-
             <div id="cli-pane-system" hidden>
               <div class="card" style="max-width: 560px;">
                 <h3 class="card-title">Sistema y credenciales</h3>
@@ -494,7 +468,7 @@
                 <div class="row-actions">
                   <button type="button" class="btn-outline" data-go-bg>Segundo plano</button>
                   <button type="button" class="btn-outline" id="btn-cli-check-update">Buscar actualizaciones</button>
-                  <span id="cli-app-ver" style="font-size:0.78rem;color:#71717a;margin-left:auto;">v6.0.1</span>
+                  <span id="cli-app-ver" style="font-size:0.78rem;color:#71717a;margin-left:auto;">v6.0.2</span>
                 </div>
                 <div class="feedback" id="cli-sys-msg"></div>
               </div>

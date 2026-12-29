@@ -2479,7 +2479,6 @@ function renderPnlCompaniesEditor() {
         ${pnlCompaniesDraft.length > 1 ? `<button type="button" class="btn-mini btn-coral" data-pdel="${idx}">Quitar</button>` : ""}
       </div>
       <input type="text" class="modal-input" data-pf="api_url" placeholder="API PnL: http://{ip}:7878/api/metrics/agencia" value="${escapeHtml(comp.api_url || "")}" />
-      <input type="text" class="modal-input" data-pf="stock_api_url" placeholder="API Stock (auto: http://{ip}:7878/api/productos)" value="${escapeHtml(comp.stock_api_url || "")}" />
       <input type="password" class="modal-input" data-pf="api_key" placeholder="Token / API Key (opcional)" value="${escapeHtml(comp.api_key || "")}" />
     `;
     box.querySelectorAll("[data-pf]").forEach((inp) => {
@@ -2504,6 +2503,10 @@ async function loadPnlApiConfig() {
     if (!res.ok) return;
     const d = await res.json();
     const cfg = d.config || {};
+    const sUrlEl = document.getElementById("stock-global-url");
+    const sKeyEl = document.getElementById("stock-global-key");
+    if (sUrlEl) sUrlEl.value = cfg.stock_api_url || "";
+    if (sKeyEl) sKeyEl.value = cfg.stock_api_key || "";
     pnlCompaniesDraft = Array.isArray(cfg.companies) && cfg.companies.length
       ? cfg.companies.map((c) => ({ ...c }))
       : [{ id: "comp-1", name: "Empresa 1", api_url: "", api_key: "" }];
@@ -2546,6 +2549,53 @@ if (btnAddPnlCompany) {
     const n = pnlCompaniesDraft.length + 1;
     pnlCompaniesDraft.push({ id: `comp-${Date.now()}`, name: `Empresa ${n}`, api_url: "", api_key: "" });
     renderPnlCompaniesEditor();
+  });
+}
+
+const btnSaveStockApi = document.getElementById("btn-save-stock-api");
+if (btnSaveStockApi) {
+  btnSaveStockApi.addEventListener("click", async () => {
+    const msgEl = document.getElementById("stock-api-msg");
+    if (msgEl) { msgEl.style.color = "#52525b"; msgEl.textContent = "Guardando Stock..."; }
+    try {
+      const stock_api_url = (document.getElementById("stock-global-url")?.value || "").trim();
+      const stock_api_key = (document.getElementById("stock-global-key")?.value || "").trim();
+      const res = await fetch("/api/pnl/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ stock_api_url, stock_api_key }),
+      });
+      if (!res.ok) {
+        if (msgEl) { msgEl.style.color = "#991b1b"; msgEl.textContent = "No se pudo guardar."; }
+        return;
+      }
+      if (msgEl) { msgEl.style.color = "#166534"; msgEl.textContent = "✓ API de Stock guardada y sincronizada a todas las TVs."; }
+    } catch {
+      if (msgEl) { msgEl.style.color = "#991b1b"; msgEl.textContent = "Error de conexión."; }
+    }
+  });
+}
+
+const btnTestStockApi = document.getElementById("btn-test-stock-api");
+if (btnTestStockApi) {
+  btnTestStockApi.addEventListener("click", async () => {
+    const msgEl = document.getElementById("stock-api-msg");
+    if (msgEl) { msgEl.style.color = "#52525b"; msgEl.textContent = "Probando conexión..."; }
+    try {
+      const res = await fetch("/api/stock/test", { method: "POST" });
+      const d = await res.json();
+      if (res.ok && d.connected) {
+        if (msgEl) {
+          msgEl.style.color = "#166534";
+          msgEl.textContent = `✓ Conectado (${d.working_base || "LAN"}) · Agencia Textil: ${d.agencia_count} · BACKSTER: ${d.backster_count}`;
+        }
+      } else if (msgEl) {
+        msgEl.style.color = "#991b1b";
+        msgEl.textContent = "Sin respuesta de la API de Stock.";
+      }
+    } catch {
+      if (msgEl) { msgEl.style.color = "#991b1b"; msgEl.textContent = "Error probando conexión."; }
+    }
   });
 }
 
