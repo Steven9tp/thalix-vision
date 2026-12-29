@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
-use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::net::{TcpStream, UdpSocket};
+use tokio::sync::{mpsc, Mutex};
 use tokio_tungstenite::client_async;
 use tokio_tungstenite::tungstenite::Message;
 use windows::core::{Interface, GUID, VARIANT};
@@ -60,8 +60,8 @@ fn parse_args() -> CaptureConfig {
     let mut cfg = CaptureConfig {
         url: String::new(),
         fps: 30,
-        max_width: 1920,
-        bitrate: 4_500_000,
+        max_width: 1280,
+        bitrate: 2_400_000,
     };
     let mut i = 1;
     while i < args.len() {
@@ -681,6 +681,9 @@ async fn main() {
                 let (mut ws_tx, mut ws_rx) = ws_stream.split();
                 let kf_reader = Arc::clone(&keyframe_flag);
                 let aud_reader = Arc::clone(&audio_enabled);
+                let udp_target: Arc<Mutex<Option<(String, u32)>>> = Arc::new(Mutex::new(None));
+                let udp_target_reader = Arc::clone(&udp_target);
+                let server_host = host_port.split(':').next().unwrap_or("127.0.0.1").to_string();
 
                 let reader = tokio::spawn(async move {
                     while let Some(Ok(msg)) = ws_rx.next().await {
@@ -697,12 +700,23 @@ async fn main() {
                                             .unwrap_or(false);
                                         aud_reader.store(en, Ordering::Release);
                                     }
+                                    Some("udp_ready") => {
+                                        let uport = v.get("udp_port").and_then(|p| p.as_u64()).unwrap_or(0) as u16;
+                                        let ukey = v.get("udp_key").and_then(|k| k.as_u64()).unwrap_or(0) as u32;
+                                        if uport > 0 && ukey != 0 {
+                                            *udp_target_reader.lock().await = Some((format!("{}:{}", server_host, uport), ukey));
+                                        }
+                                    }
                                     _ => {}
                                 }
                             }
                         }
                     }
                 });
+
+                let udp_sock = UdpSocket::bind("0.0.0.0:0").await.ok();
+                let mut frame_seq: u32 = 1;
+                let mut udp_pkt = Vec::with_capacity(1240);
 
                 loop {
                     let pkt = tokio::select! {
@@ -711,6 +725,31 @@ async fn main() {
                         Some(v) = vid_rx.recv() => v,
                         else => break,
                     };
+                    let target_opt = udp_target.lock().await.clone();
+                    if let (Some(ref sock), Some((ref dest, ukey))) = (&udp_sock, target_opt) {
+                        if pkt.len() > 5 {
+                            let kind = pkt[0];
+                            let ts_bytes = &pkt[1..5];
+                            let payload = &pkt[5..];
+                            let fid = frame_seq;
+                            frame_seq = frame_seq.wrapping_add(1);
+                            let total = ((payload.len() + 1199) / 1200).max(1);
+                            if total <= 512 {
+                                for (idx, chunk) in payload.chunks(1200).enumerate() {
+                                    udp_pkt.clear();
+                                    udp_pkt.extend_from_slice(&[0x54, 0x49, kind, 0]);
+                                    udp_pkt.extend_from_slice(&ukey.to_be_bytes());
+                                    udp_pkt.extend_from_slice(&fid.to_be_bytes());
+                                    udp_pkt.extend_from_slice(ts_bytes);
+                                    udp_pkt.extend_from_slice(&(idx as u16).to_be_bytes());
+                                    udp_pkt.extend_from_slice(&(total as u16).to_be_bytes());
+                                    udp_pkt.extend_from_slice(chunk);
+                                    let _ = sock.send_to(&udp_pkt, dest).await;
+                                }
+                                continue;
+                            }
+                        }
+                    }
                     if ws_tx.send(Message::Binary(pkt)).await.is_err() {
                         break;
                     }

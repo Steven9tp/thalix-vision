@@ -1,5 +1,5 @@
 #define MyAppName "Thalix Vision"
-#define MyAppVersion "6.1.0"
+#define MyAppVersion "7.0.0"
 #define MyAppPublisher "Thalix"
 #define MyAppExeName "ThalixVision.exe"
 
@@ -51,6 +51,8 @@ Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Thalix V
 Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Thalix Vision WebRTC 8082"" dir=in action=allow protocol=UDP localport=8082 profile=any enable=yes"; Flags: runhidden waituntilterminated
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Thalix Vision Beacon 8084"""; Flags: runhidden waituntilterminated
 Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Thalix Vision Beacon 8084"" dir=in action=allow protocol=UDP localport=8084 profile=any enable=yes"; Flags: runhidden waituntilterminated
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Thalix Vision Media UDP 8085"""; Flags: runhidden waituntilterminated
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Thalix Vision Media UDP 8085"" dir=in action=allow protocol=UDP localport=8085 profile=any enable=yes"; Flags: runhidden waituntilterminated
 Filename: "{app}\{#MyAppExeName}"; Description: "Abrir Thalix Vision ahora"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait postinstall skipifnotsilent
 
@@ -64,6 +66,7 @@ Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Thalix V
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Thalix Vision SFU 8081"""; RunOnceId: "DelFwSfu"; Flags: runhidden waituntilterminated
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Thalix Vision WebRTC 8082"""; RunOnceId: "DelFwWebrtc"; Flags: runhidden waituntilterminated
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Thalix Vision Beacon 8084"""; RunOnceId: "DelFwBeacon"; Flags: runhidden waituntilterminated
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Thalix Vision Media UDP 8085"""; RunOnceId: "DelFwMediaUdp"; Flags: runhidden waituntilterminated
 
 [Code]
 function PrepareToInstall(var NeedsRestart: Boolean): String;

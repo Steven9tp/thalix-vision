@@ -488,13 +488,49 @@
       gridEl.appendChild(tile);
     });
 
-    if (window.ThalixWebRTC) {
-      window.ThalixWebRTC.sync(visible.filter((p) => p.webrtc_ready).map((p) => p.pc_id));
-      window.ThalixWebRTC.setAudioTarget(tvConfig.audio_pc_id, tvLocalMuted);
+    const canUseNative = Boolean(
+      isFocus &&
+      visible.length === 1 &&
+      !visible[0]._isCompany &&
+      visible[0].online &&
+      visible[0].webrtc_ready &&
+      window.ThalixAndroidTV &&
+      typeof window.ThalixAndroidTV.startNativeStream === "function"
+    );
+
+    if (canUseNative) {
+      const targetPc = visible[0];
+      const audioOn = tvConfig.audio_pc_id === targetPc.pc_id && !tvLocalMuted;
+      if (window.ThalixWebRTC) {
+        window.ThalixWebRTC.sync([]);
+      }
+      window.ThalixAndroidTV.startNativeStream(
+        window.location.hostname,
+        8085,
+        targetPc.pc_id,
+        targetPc.name || targetPc.pc_id,
+        audioOn
+      );
+    } else {
+      if (window.ThalixAndroidTV && typeof window.ThalixAndroidTV.stopNativeStream === "function") {
+        window.ThalixAndroidTV.stopNativeStream();
+      }
+      if (window.ThalixWebRTC) {
+        window.ThalixWebRTC.sync(visible.filter((p) => p.webrtc_ready).map((p) => p.pc_id));
+        window.ThalixWebRTC.setAudioTarget(tvConfig.audio_pc_id, tvLocalMuted);
+      }
     }
 
     highlightSelectedTile();
   }
+
+  window.__thalixNativeBack = () => {
+    if (localFocus.pcId) {
+      clearLocalFocus();
+      renderGrid(true);
+      updateFocusCountdown();
+    }
+  };
 
   function updateFocusCountdown() {
     if (countdownTimer) {

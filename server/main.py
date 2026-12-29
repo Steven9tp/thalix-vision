@@ -40,7 +40,7 @@ from auth import AuthManager  # noqa: E402
 try:
     from version import APP_VERSION  # noqa: E402
 except Exception:
-    APP_VERSION = "6.1.0"
+    APP_VERSION = "7.0.0"
 
 UPDATES_DIR = DATA_DIR / "updates"
 UPDATES_DIR.mkdir(parents=True, exist_ok=True)

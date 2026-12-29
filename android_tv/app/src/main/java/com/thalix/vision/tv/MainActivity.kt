@@ -179,6 +179,31 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 @JavascriptInterface
+                fun startNativeStream(host: String, udpPort: Int, pcId: String, pcName: String, audioEnabled: Boolean) {
+                    runOnUiThread {
+                        if (::nativePlayer.isInitialized) {
+                            nativePlayer.start(host, udpPort, pcId, pcName, audioEnabled)
+                        }
+                    }
+                }
+
+                @JavascriptInterface
+                fun stopNativeStream() {
+                    runOnUiThread {
+                        if (::nativePlayer.isInitialized) {
+                            nativePlayer.stop()
+                        }
+                    }
+                }
+
+                @JavascriptInterface
+                fun setNativeAudio(enabled: Boolean) {
+                    if (::nativePlayer.isInitialized) {
+                        nativePlayer.setAudioEnabled(enabled)
+                    }
+                }
+
+                @JavascriptInterface
                 fun getAppVersion(): String {
                     return try {
                         packageManager.getPackageInfo(packageName, 0).versionName ?: "4.1.0"
@@ -281,7 +306,9 @@ class MainActivity : AppCompatActivity() {
             addView(statusText)
         }
 
+        nativePlayer = NativeStreamPlayer(this)
         root.addView(webView)
+        root.addView(nativePlayer.containerView)
         root.addView(loadingOverlay)
         setContentView(root)
         enableFullscreen()
@@ -518,6 +545,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (::nativePlayer.isInitialized && nativePlayer.isActive) {
+            if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
+                nativePlayer.stop()
+                webView.evaluateJavascript("window.__thalixNativeBack && window.__thalixNativeBack();", null)
+                return true
+            }
+            if (keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_SETTINGS) {
+                nativePlayer.stop()
+                webView.evaluateJavascript("window.__thalixToggleTvDrawer && window.__thalixToggleTvDrawer();", null)
+                return true
+            }
+        }
         if (keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_SETTINGS) {
             webView.evaluateJavascript("window.__thalixToggleTvDrawer && window.__thalixToggleTvDrawer();", null)
             return true
@@ -529,6 +568,7 @@ class MainActivity : AppCompatActivity() {
         return super.onKeyDown(keyCode, event)
     }
 
+    private lateinit var nativePlayer: NativeStreamPlayer
     private var pendingInstallApk: File? = null
 
     private fun launchApkInstaller(apkFile: File) {
@@ -553,7 +593,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onPause() {
+        if (::nativePlayer.isInitialized) nativePlayer.stop()
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        if (::nativePlayer.isInitialized) nativePlayer.stop()
         CookieManager.getInstance().flush()
         super.onDestroy()
     }

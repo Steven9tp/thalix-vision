@@ -116,6 +116,11 @@ class ScreenShareService : Service() {
     private var sfuWebSocket: WebSocket? = null
     private var sfuPort: Int = 0
     private var sfuToken: String = ""
+    @Volatile private var sfuUdpSocket: java.net.DatagramSocket? = null
+    @Volatile private var sfuUdpAddr: java.net.InetAddress? = null
+    @Volatile private var sfuUdpPort: Int = 0
+    @Volatile private var sfuUdpKey: Long = 0L
+    private val udpFrameSeq = AtomicLong(1L)
 
     @Volatile private var videoEncoder: MediaCodec? = null
     private var encoderSurface: Surface? = null
@@ -672,21 +677,70 @@ class ScreenShareService : Service() {
         return false
     }
 
+    private fun sendUdpMediaPacket(kind: Byte, tsMs: Int, payload: ByteArray): Boolean {
+        val sock = sfuUdpSocket ?: return false
+        val addr = sfuUdpAddr ?: return false
+        val port = sfuUdpPort
+        val ukey = sfuUdpKey
+        if (port <= 0 || ukey == 0L || payload.isEmpty()) return false
+        val totalFrags = ((payload.size + 1199) / 1200).coerceAtLeast(1)
+        if (totalFrags > 512) return false
+        val fid = udpFrameSeq.getAndIncrement().toInt()
+        return try {
+            var offset = 0
+            for (idx in 0 until totalFrags) {
+                val len = minOf(1200, payload.size - offset)
+                val pkt = ByteArray(20 + len)
+                pkt[0] = 0x54
+                pkt[1] = 0x49
+                pkt[2] = kind
+                pkt[3] = 0
+                val uk = ukey.toInt()
+                pkt[4] = ((uk ushr 24) and 0xFF).toByte()
+                pkt[5] = ((uk ushr 16) and 0xFF).toByte()
+                pkt[6] = ((uk ushr 8) and 0xFF).toByte()
+                pkt[7] = (uk and 0xFF).toByte()
+                pkt[8] = ((fid ushr 24) and 0xFF).toByte()
+                pkt[9] = ((fid ushr 16) and 0xFF).toByte()
+                pkt[10] = ((fid ushr 8) and 0xFF).toByte()
+                pkt[11] = (fid and 0xFF).toByte()
+                pkt[12] = ((tsMs ushr 24) and 0xFF).toByte()
+                pkt[13] = ((tsMs ushr 16) and 0xFF).toByte()
+                pkt[14] = ((tsMs ushr 8) and 0xFF).toByte()
+                pkt[15] = (tsMs and 0xFF).toByte()
+                pkt[16] = ((idx ushr 8) and 0xFF).toByte()
+                pkt[17] = (idx and 0xFF).toByte()
+                pkt[18] = ((totalFrags ushr 8) and 0xFF).toByte()
+                pkt[19] = (totalFrags and 0xFF).toByte()
+                System.arraycopy(payload, offset, pkt, 20, len)
+                sock.send(java.net.DatagramPacket(pkt, pkt.size, addr, port))
+                offset += len
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun sendVideoPayloadToSfu(payload: ByteArray, mySfuGen: Long): Boolean {
         if (!sfuConnected.get() || sfuGen.get() != mySfuGen) return false
-        val ws = sfuWebSocket ?: return false
-        val isKey = payload.size > 4 && containsSpsNal(payload)
-        val maxQueue = if (isKey) 96_000L else 32_000L
-        if (ws.queueSize() >= maxQueue) return false
-        val pkt = ByteArray(5 + payload.size)
-        pkt[0] = 0x01
         val ts = (System.currentTimeMillis() - streamStartMs).toInt()
-        pkt[1] = ((ts ushr 24) and 0xFF).toByte()
-        pkt[2] = ((ts ushr 16) and 0xFF).toByte()
-        pkt[3] = ((ts ushr 8) and 0xFF).toByte()
-        pkt[4] = (ts and 0xFF).toByte()
-        System.arraycopy(payload, 0, pkt, 5, payload.size)
-        val sent = ws.send(pkt.toByteString(0, pkt.size))
+        val sent = if (sfuUdpKey != 0L && sfuUdpSocket != null) {
+            sendUdpMediaPacket(0x01, ts, payload)
+        } else {
+            val ws = sfuWebSocket ?: return false
+            val isKey = payload.size > 4 && containsSpsNal(payload)
+            val maxQueue = if (isKey) 96_000L else 32_000L
+            if (ws.queueSize() >= maxQueue) return false
+            val pkt = ByteArray(5 + payload.size)
+            pkt[0] = 0x01
+            pkt[1] = ((ts ushr 24) and 0xFF).toByte()
+            pkt[2] = ((ts ushr 16) and 0xFF).toByte()
+            pkt[3] = ((ts ushr 8) and 0xFF).toByte()
+            pkt[4] = (ts and 0xFF).toByte()
+            System.arraycopy(payload, 0, pkt, 5, payload.size)
+            ws.send(pkt.toByteString(0, pkt.size))
+        }
         if (sent) {
             lastSentVideoAt = System.currentTimeMillis()
             if (announcedReadyForSfu != mySfuGen) {
@@ -718,13 +772,18 @@ class ScreenShareService : Service() {
 
                 val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, encW, encH).apply {
                     setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                    setInteger(MediaFormat.KEY_BIT_RATE, 1_800_000)
-                    setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+                    setInteger(MediaFormat.KEY_BIT_RATE, 1_200_000)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, 25)
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
                     setInteger(MediaFormat.KEY_PRIORITY, 0)
                     setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 250_000L)
+                    try {
+                        setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
+                        setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel31)
+                    } catch (_: Exception) {}
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                        try { setFloat("max-fps-to-encoder", 25f) } catch (_: Exception) {}
                     }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         try { setInteger(MediaFormat.KEY_LATENCY, 0) } catch (_: Exception) {}
@@ -916,6 +975,23 @@ class ScreenShareService : Service() {
                             val kf = lastKeyframePayload
                             if (kf != null) sendVideoPayloadToSfu(kf, mySfuGen)
                         }
+                        "udp_ready" -> {
+                            val uport = obj.optInt("udp_port", 0)
+                            val ukey = obj.optLong("udp_key", 0L)
+                            if (uport > 0 && ukey != 0L && serverIp.isNotBlank()) {
+                                Thread {
+                                    try {
+                                        val addr = java.net.InetAddress.getByName(serverIp)
+                                        if (sfuUdpSocket == null) {
+                                            sfuUdpSocket = java.net.DatagramSocket()
+                                        }
+                                        sfuUdpAddr = addr
+                                        sfuUdpPort = uport
+                                        sfuUdpKey = ukey
+                                    } catch (_: Exception) {}
+                                }.start()
+                            }
+                        }
                         "audio_control" -> {
                             if (obj.optBoolean("enabled", false)) {
                                 startAudioCapture(true)
@@ -1021,17 +1097,23 @@ class ScreenShareService : Service() {
                         val read = rec.read(buf, 0, buf.size)
                         if (read > 0) {
                             if (useSfuBinary) {
-                                val sws = sfuWebSocket
-                                if (sfuConnected.get() && sws != null && sws.queueSize() < 64_000L && read == chunkBytes) {
-                                    val pkt = ByteArray(5 + read)
-                                    pkt[0] = 0x03
-                                    val ts = (System.currentTimeMillis() - streamStartMs).toInt()
-                                    pkt[1] = ((ts ushr 24) and 0xFF).toByte()
-                                    pkt[2] = ((ts ushr 16) and 0xFF).toByte()
-                                    pkt[3] = ((ts ushr 8) and 0xFF).toByte()
-                                    pkt[4] = (ts and 0xFF).toByte()
-                                    System.arraycopy(buf, 0, pkt, 5, read)
-                                    sws.send(pkt.toByteString(0, pkt.size))
+                                val ts = (System.currentTimeMillis() - streamStartMs).toInt()
+                                if (sfuConnected.get() && read == chunkBytes) {
+                                    if (sfuUdpKey != 0L && sfuUdpSocket != null) {
+                                        sendUdpMediaPacket(0x03, ts, buf)
+                                    } else {
+                                        val sws = sfuWebSocket
+                                        if (sws != null && sws.queueSize() < 64_000L) {
+                                            val pkt = ByteArray(5 + read)
+                                            pkt[0] = 0x03
+                                            pkt[1] = ((ts ushr 24) and 0xFF).toByte()
+                                            pkt[2] = ((ts ushr 16) and 0xFF).toByte()
+                                            pkt[3] = ((ts ushr 8) and 0xFF).toByte()
+                                            pkt[4] = (ts and 0xFF).toByte()
+                                            System.arraycopy(buf, 0, pkt, 5, read)
+                                            sws.send(pkt.toByteString(0, pkt.size))
+                                        }
+                                    }
                                 }
                             } else {
                                 val ws = webSocket

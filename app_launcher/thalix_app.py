@@ -163,7 +163,7 @@ if str(APP_ROOT) not in sys.path:
 try:
     from version import APP_VERSION  # noqa: E402
 except Exception:
-    APP_VERSION = "6.1.0"
+    APP_VERSION = "7.0.0"
 
 
 def _version_tuple(v: str) -> tuple[int, ...]:
@@ -266,9 +266,11 @@ def _start_sfu(port: int) -> None:
         return
     sfu_http = port + 1
     sfu_udp = port + 2
+    sfu_media_udp = port + 5
     secret = _get_or_create_sfu_secret()
     os.environ["THALIX_SFU_PORT"] = str(sfu_http)
     os.environ["THALIX_SFU_UDP_PORT"] = str(sfu_udp)
+    os.environ["THALIX_SFU_MEDIA_UDP_PORT"] = str(sfu_media_udp)
     os.environ["THALIX_SFU_SECRET"] = secret
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
@@ -279,6 +281,8 @@ def _start_sfu(port: int) -> None:
                 str(sfu_http),
                 "--udp-port",
                 str(sfu_udp),
+                "--media-udp-port",
+                str(sfu_media_udp),
                 "--secret",
                 secret,
             ],

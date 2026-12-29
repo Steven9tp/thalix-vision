@@ -39,6 +39,8 @@ use webrtc::track::track_local::TrackLocal;
 type HmacSha256 = Hmac<Sha256>;
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_UDP_KEY: AtomicU64 = AtomicU64::new(0x5448_0001);
+const UDP_CHUNK_SIZE: usize = 1200;
 
 enum WsOut {
     Text(String),
@@ -49,21 +51,27 @@ enum WsOut {
 /// seamlessly across phone/PC reconnects, screen-off/on, rotation, or restarts.
 struct Channel {
     session_id: u64,
+    udp_key: u32,
     video_track: Arc<TrackLocalStaticSample>,
     audio_track: Arc<TrackLocalStaticSample>,
     active: AtomicBool,
     video_frames: AtomicU64,
     video_bytes: AtomicU64,
     audio_frames: AtomicU64,
+    tx_frame_seq: AtomicU64,
     cmd_tx: Mutex<Option<mpsc::UnboundedSender<WsOut>>>,
     last_sps_pps: Mutex<Option<Bytes>>,
     last_keyframe: Mutex<Option<Bytes>>,
     peers: Mutex<Vec<Weak<RTCPeerConnection>>>,
+    native_subs: Mutex<HashMap<SocketAddr, (bool, Instant)>>,
+    last_kf_req: Mutex<Instant>,
 }
 
 impl Channel {
     fn new(pc_id: &str) -> Self {
         let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
+        let udp_key = (NEXT_UDP_KEY.fetch_add(1, Ordering::Relaxed) as u32) ^ 0xA55A_1234;
+        let udp_key = if udp_key == 0 { 1 } else { udp_key };
         let video_track = Arc::new(TrackLocalStaticSample::new(
             RTCRtpCodecCapability {
                 mime_type: MIME_TYPE_H264.to_owned(),
@@ -82,16 +90,20 @@ impl Channel {
         ));
         Self {
             session_id,
+            udp_key,
             video_track,
             audio_track,
             active: AtomicBool::new(false),
             video_frames: AtomicU64::new(0),
             video_bytes: AtomicU64::new(0),
             audio_frames: AtomicU64::new(0),
+            tx_frame_seq: AtomicU64::new(1),
             cmd_tx: Mutex::new(None),
             last_sps_pps: Mutex::new(None),
             last_keyframe: Mutex::new(None),
             peers: Mutex::new(Vec::new()),
+            native_subs: Mutex::new(HashMap::new()),
+            last_kf_req: Mutex::new(Instant::now() - Duration::from_secs(5)),
         }
     }
 
@@ -124,7 +136,10 @@ struct AppState {
     api: API,
     secret: String,
     channels: RwLock<HashMap<String, Arc<Channel>>>,
+    udp_keys: RwLock<HashMap<u32, (String, Arc<Channel>)>>,
     audio_pc_id: RwLock<Option<String>>,
+    media_udp: Arc<UdpSocket>,
+    media_udp_port: u16,
 }
 
 impl AppState {
@@ -511,6 +526,261 @@ async fn subscribe_handler(
     .into_response()
 }
 
+async fn relay_to_native_tvs(
+    media_udp: &UdpSocket,
+    channel: &Channel,
+    kind: u8,
+    is_key: bool,
+    ts_ms: u32,
+    payload: &[u8],
+) {
+    if payload.is_empty() {
+        return;
+    }
+    let targets: Vec<SocketAddr> = {
+        let mut subs = channel.native_subs.lock().await;
+        subs.retain(|_, (_, seen)| seen.elapsed() < Duration::from_secs(6));
+        subs.iter()
+            .filter_map(|(addr, (wants_audio, _))| {
+                if kind == 0x01 || *wants_audio {
+                    Some(*addr)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+    if targets.is_empty() {
+        return;
+    }
+    let frame_id = channel.tx_frame_seq.fetch_add(1, Ordering::Relaxed) as u32;
+    let total_frags = ((payload.len() + UDP_CHUNK_SIZE - 1) / UDP_CHUNK_SIZE).max(1);
+    if total_frags > 65535 {
+        return;
+    }
+    let flags: u8 = if is_key { 1 } else { 0 };
+    let mut pkt = Vec::with_capacity(16 + UDP_CHUNK_SIZE);
+    for (idx, chunk) in payload.chunks(UDP_CHUNK_SIZE).enumerate() {
+        pkt.clear();
+        pkt.extend_from_slice(&[0x54, 0x58, kind, flags]);
+        pkt.extend_from_slice(&frame_id.to_be_bytes());
+        pkt.extend_from_slice(&ts_ms.to_be_bytes());
+        pkt.extend_from_slice(&(idx as u16).to_be_bytes());
+        pkt.extend_from_slice(&(total_frags as u16).to_be_bytes());
+        pkt.extend_from_slice(chunk);
+        for addr in &targets {
+            let _ = media_udp.send_to(&pkt, addr).await;
+        }
+    }
+}
+
+struct ReassemblyEntry {
+    created: Instant,
+    ts_ms: u32,
+    total: usize,
+    received: usize,
+    parts: Vec<Option<Vec<u8>>>,
+}
+
+fn spawn_media_udp_loop(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 2048];
+        let mut asm: HashMap<(u32, u8, u32), ReassemblyEntry> = HashMap::new();
+        let mut last_ts_map: HashMap<u32, u32> = HashMap::new();
+        let mut opus_48 = OpusEncoder::new(SampleRate::Hz48000, Channels::Mono, Application::LowDelay).ok();
+        if let Some(ref mut enc) = opus_48 {
+            let _ = enc.set_bitrate(Bitrate::BitsPerSecond(48_000));
+            let _ = enc.set_inband_fec(true);
+        }
+        let mut opus_24 = OpusEncoder::new(SampleRate::Hz24000, Channels::Mono, Application::LowDelay).ok();
+        if let Some(ref mut enc) = opus_24 {
+            let _ = enc.set_bitrate(Bitrate::BitsPerSecond(48_000));
+            let _ = enc.set_inband_fec(true);
+        }
+        let mut opus_out = vec![0u8; 4000];
+        let mut pcm_buf: Vec<i16> = Vec::with_capacity(960);
+        let mut last_prune = Instant::now();
+
+        loop {
+            let Ok((n, src_addr)) = state.media_udp.recv_from(&mut buf).await else {
+                continue;
+            };
+            if n < 4 {
+                continue;
+            }
+            if last_prune.elapsed() > Duration::from_millis(250) {
+                last_prune = Instant::now();
+                asm.retain(|_, v| v.created.elapsed() < Duration::from_millis(160));
+            }
+
+            if buf[0] == 0x54 && buf[1] == 0x49 && n > 20 {
+                let kind = buf[2];
+                let udp_key = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
+                let frame_id = u32::from_be_bytes([buf[8], buf[9], buf[10], buf[11]]);
+                let ts_ms = u32::from_be_bytes([buf[12], buf[13], buf[14], buf[15]]);
+                let frag_idx = u16::from_be_bytes([buf[16], buf[17]]) as usize;
+                let frag_cnt = u16::from_be_bytes([buf[18], buf[19]]) as usize;
+                if frag_cnt == 0 || frag_cnt > 512 || frag_idx >= frag_cnt {
+                    continue;
+                }
+                let payload_slice = &buf[20..n];
+
+                let assembled_opt: Option<Vec<u8>> = if frag_cnt == 1 {
+                    Some(payload_slice.to_vec())
+                } else {
+                    let key = (udp_key, kind, frame_id);
+                    let entry = asm.entry(key).or_insert_with(|| ReassemblyEntry {
+                        created: Instant::now(),
+                        ts_ms,
+                        total: frag_cnt,
+                        received: 0,
+                        parts: vec![None; frag_cnt],
+                    });
+                    if entry.total == frag_cnt && entry.parts[frag_idx].is_none() {
+                        entry.parts[frag_idx] = Some(payload_slice.to_vec());
+                        entry.received += 1;
+                    }
+                    if entry.received == entry.total {
+                        let done = asm.remove(&key).unwrap();
+                        let total_len: usize = done.parts.iter().flatten().map(|p| p.len()).sum();
+                        let mut full = Vec::with_capacity(total_len);
+                        for p in done.parts.into_iter().flatten() {
+                            full.extend_from_slice(&p);
+                        }
+                        Some(full)
+                    } else {
+                        None
+                    }
+                };
+
+                let Some(full_payload) = assembled_opt else {
+                    continue;
+                };
+                let ch_opt = { state.udp_keys.read().await.get(&udp_key).cloned() };
+                let Some((pc_id, channel)) = ch_opt else {
+                    continue;
+                };
+
+                if kind == 0x01 {
+                    if !channel.active.load(Ordering::Relaxed) {
+                        channel.active.store(true, Ordering::Release);
+                    }
+                    channel.video_frames.fetch_add(1, Ordering::Relaxed);
+                    channel.video_bytes.fetch_add(full_payload.len() as u64, Ordering::Relaxed);
+                    let prev_ts = last_ts_map.insert(udp_key, ts_ms);
+                    let dur_ms = prev_ts.map(|p| ts_ms.saturating_sub(p)).unwrap_or(33).clamp(10, 500) as u64;
+
+                    let (sps_pps_opt, has_idr, has_inline_sps_pps) = extract_sps_pps_and_check_idr(&full_payload);
+                    if let Some(sp) = sps_pps_opt {
+                        *channel.last_sps_pps.lock().await = Some(Bytes::from(sp));
+                    }
+                    let frame_bytes = if has_idr && !has_inline_sps_pps {
+                        if let Some(cached_sp) = channel.last_sps_pps.lock().await.clone() {
+                            let mut combined = Vec::with_capacity(cached_sp.len() + full_payload.len());
+                            combined.extend_from_slice(&cached_sp);
+                            combined.extend_from_slice(&full_payload);
+                            Bytes::from(combined)
+                        } else {
+                            Bytes::from(full_payload)
+                        }
+                    } else {
+                        Bytes::from(full_payload)
+                    };
+                    if has_idr {
+                        *channel.last_keyframe.lock().await = Some(frame_bytes.clone());
+                    }
+                    relay_to_native_tvs(&state.media_udp, &channel, 0x01, has_idr, ts_ms, &frame_bytes).await;
+                    let _ = channel
+                        .video_track
+                        .write_sample(&Sample {
+                            data: frame_bytes,
+                            duration: Duration::from_millis(dur_ms),
+                            ..Default::default()
+                        })
+                        .await;
+                } else if kind == 0x02 || kind == 0x03 {
+                    let is_target = state.audio_pc_id.read().await.as_deref() == Some(pc_id.as_str());
+                    if !is_target {
+                        continue;
+                    }
+                    relay_to_native_tvs(&state.media_udp, &channel, kind, false, ts_ms, &full_payload).await;
+                    let (enc_opt, frame_samples) = if kind == 0x03 {
+                        (opus_24.as_mut(), 480usize)
+                    } else {
+                        (opus_48.as_mut(), 960usize)
+                    };
+                    if let Some(enc) = enc_opt {
+                        pcm_buf.clear();
+                        for chunk in full_payload.chunks_exact(2) {
+                            pcm_buf.push(i16::from_le_bytes([chunk[0], chunk[1]]));
+                        }
+                        for frame in pcm_buf.chunks_exact(frame_samples) {
+                            if let Ok(len) = enc.encode(frame, &mut opus_out) {
+                                channel.audio_frames.fetch_add(1, Ordering::Relaxed);
+                                let _ = channel
+                                    .audio_track
+                                    .write_sample(&Sample {
+                                        data: Bytes::copy_from_slice(&opus_out[..len]),
+                                        duration: Duration::from_millis(20),
+                                        ..Default::default()
+                                    })
+                                    .await;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if let Ok(txt) = std::str::from_utf8(&buf[..n]) {
+                let parts: Vec<&str> = txt.trim().split('|').collect();
+                if parts.len() >= 2 {
+                    let cmd = parts[0];
+                    let pc_id = parts[1].trim().to_lowercase();
+                    let ch_opt = { state.channels.read().await.get(&pc_id).cloned() };
+                    if let Some(channel) = ch_opt {
+                        match cmd {
+                            "SUB" => {
+                                let wants_audio = parts.get(2).copied() == Some("1");
+                                let is_new = {
+                                    let mut subs = channel.native_subs.lock().await;
+                                    let existed = subs.contains_key(&src_addr);
+                                    subs.insert(src_addr, (wants_audio, Instant::now()));
+                                    !existed
+                                };
+                                if is_new {
+                                    if let Some(kf) = channel.last_keyframe.lock().await.clone() {
+                                        relay_to_native_tvs(&state.media_udp, &channel, 0x01, true, 0, &kf).await;
+                                    }
+                                    channel.send_cmd(r#"{"type":"keyframe"}"#).await;
+                                }
+                            }
+                            "UNSUB" => {
+                                channel.native_subs.lock().await.remove(&src_addr);
+                            }
+                            "KF" => {
+                                let should_req = {
+                                    let mut lk = channel.last_kf_req.lock().await;
+                                    if lk.elapsed() >= Duration::from_millis(200) {
+                                        *lk = Instant::now();
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                };
+                                if should_req {
+                                    channel.send_cmd(r#"{"type":"keyframe"}"#).await;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
 async fn ingest_handler(
     ws: WebSocketUpgrade,
     Path(pc_id): Path<String>,
@@ -537,10 +807,22 @@ async fn handle_ingest_ws(socket: WebSocket, pc_id: String, state: Arc<AppState>
         let mut map = state.channels.write().await;
         map.insert(pc_id.clone(), Arc::clone(&channel))
     };
+    {
+        let mut umap = state.udp_keys.write().await;
+        if let Some(ref old) = old_channel {
+            umap.remove(&old.udp_key);
+        }
+        umap.insert(channel.udp_key, (pc_id.clone(), Arc::clone(&channel)));
+    }
     if let Some(old) = old_channel {
         old.active.store(false, Ordering::Release);
         old.close_all_peers().await;
     }
+
+    let _ = cmd_tx.send(WsOut::Text(format!(
+        r#"{{"type":"udp_ready","udp_port":{},"udp_key":{}}}"#,
+        state.media_udp_port, channel.udp_key
+    )));
 
     // Sync audio state & request immediate keyframe for any already-subscribed TVs/Admins
     let audio_on = state.audio_pc_id.read().await.as_deref() == Some(pc_id.as_str());
@@ -618,6 +900,7 @@ async fn handle_ingest_ws(socket: WebSocket, pc_id: String, state: Arc<AppState>
                     if has_idr {
                         *channel.last_keyframe.lock().await = Some(frame_bytes.clone());
                     }
+                    relay_to_native_tvs(&state.media_udp, &channel, 0x01, has_idr, ts_ms, &frame_bytes).await;
                     let _ = channel
                         .video_track
                         .write_sample(&Sample {
@@ -632,6 +915,7 @@ async fn handle_ingest_ws(socket: WebSocket, pc_id: String, state: Arc<AppState>
                     if !is_target {
                         continue;
                     }
+                    relay_to_native_tvs(&state.media_udp, &channel, kind, false, ts_ms, payload).await;
                     let (enc_opt, frame_samples) = if kind == 0x03 {
                         (opus_encoder_24k.as_mut(), 480usize)
                     } else {
@@ -671,6 +955,7 @@ async fn handle_ingest_ws(socket: WebSocket, pc_id: String, state: Arc<AppState>
     *channel.cmd_tx.lock().await = None;
     *channel.last_keyframe.lock().await = None;
     channel.close_all_peers().await;
+    state.udp_keys.write().await.remove(&channel.udp_key);
     let mut map = state.channels.write().await;
     if let Some(existing) = map.get(&pc_id) {
         if Arc::ptr_eq(existing, &channel) {
@@ -679,10 +964,11 @@ async fn handle_ingest_ws(socket: WebSocket, pc_id: String, state: Arc<AppState>
     }
 }
 
-fn parse_args() -> (u16, u16, String) {
+fn parse_args() -> (u16, u16, u16, String) {
     let args: Vec<String> = std::env::args().collect();
     let mut http_port: u16 = 8081;
     let mut udp_port: u16 = 8082;
+    let mut media_udp_port: u16 = 8085;
     let mut secret = String::new();
     let mut i = 1;
     while i < args.len() {
@@ -695,6 +981,10 @@ fn parse_args() -> (u16, u16, String) {
                 udp_port = args[i + 1].parse().unwrap_or(8082);
                 i += 2;
             }
+            "--media-udp-port" if i + 1 < args.len() => {
+                media_udp_port = args[i + 1].parse().unwrap_or(8085);
+                i += 2;
+            }
             "--secret" if i + 1 < args.len() => {
                 secret = args[i + 1].clone();
                 i += 2;
@@ -702,12 +992,12 @@ fn parse_args() -> (u16, u16, String) {
             _ => i += 1,
         }
     }
-    (http_port, udp_port, secret)
+    (http_port, udp_port, media_udp_port, secret)
 }
 
 #[tokio::main]
 async fn main() {
-    let (http_port, udp_port, secret) = parse_args();
+    let (http_port, udp_port, media_udp_port, secret) = parse_args();
 
     let mut media_engine = MediaEngine::default();
     media_engine
@@ -737,12 +1027,22 @@ async fn main() {
         .with_setting_engine(setting_engine)
         .build();
 
+    let media_udp = Arc::new(
+        UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], media_udp_port)))
+            .await
+            .expect("Failed to bind SFU Media UDP socket"),
+    );
+
     let state = Arc::new(AppState {
         api,
         secret,
         channels: RwLock::new(HashMap::new()),
+        udp_keys: RwLock::new(HashMap::new()),
         audio_pc_id: RwLock::new(None),
+        media_udp,
+        media_udp_port,
     });
+    spawn_media_udp_loop(Arc::clone(&state));
 
     let app = Router::new()
         .route("/health", get(health_handler))
