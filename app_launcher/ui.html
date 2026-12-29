@@ -679,7 +679,7 @@
       btn.disabled = true;
       btn.textContent = 'Creando...';
       try {
-        await api('/api/local/register', {
+        const regRes = await api('/api/local/register', {
           body: {
             display_name: $('reg-name').value.trim(),
             username: $('reg-user').value.trim(),
@@ -688,6 +688,17 @@
           },
         });
         $('reg-pass').value = '';
+        if (regRes && regRes.status === 'pending') {
+          const uname = $('reg-user').value.trim();
+          if ($('login-user')) $('login-user').value = uname;
+          showView('login');
+          const lErr = $('login-error');
+          if (lErr) {
+            lErr.textContent = regRes.message || 'Solicitud enviada. Espera a que la PC Madre admita tu cuenta.';
+            lErr.hidden = false;
+          }
+          return;
+        }
         await enterClient();
       } catch (ex) {
         err.textContent = ex.message;
@@ -1112,23 +1123,6 @@
         }
       }
       if (role === 'client') { enterClient(); return; }
-      if (st && st.remember_credentials && st.saved_user && st.saved_password && !st.explicit_logout) {
-        try {
-          const data = await api('/api/local/login', {
-            body: {
-              username: st.saved_user,
-              password: st.saved_password,
-              remember_credentials: true,
-            },
-          });
-          if (data && data.user && data.user.role === 'admin' && data.panel_url) {
-            window.location.href = data.panel_url;
-            return;
-          }
-          await enterClient();
-          return;
-        } catch (_) {}
-      }
       goToStart();
     })();
   </script>

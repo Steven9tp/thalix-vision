@@ -198,7 +198,24 @@ def _load_json(path: Path, default: Any) -> Any:
 
 
 def _save_json(path: Path, data: Any) -> None:
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    raw = json.dumps(data, indent=2, ensure_ascii=False)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(raw, encoding="utf-8")
+    os.replace(tmp, path)
+    try:
+        if path.name in {"pcs_config.json", "tv_config.json"}:
+            bdir = DATA_DIR / "backups"
+            bdir.mkdir(parents=True, exist_ok=True)
+            bfile = bdir / f"{path.stem}_{int(time.time())}.json"
+            bfile.write_text(raw, encoding="utf-8")
+            existing = sorted(bdir.glob(f"{path.stem}_*.json"))
+            for old in existing[:-10]:
+                try:
+                    old.unlink()
+                except Exception:
+                    pass
+    except Exception:
+        pass
 
 
 # Carga configuración persistente de PCs (apodos + estado aceptado/rechazado + token + pnl)
@@ -417,6 +434,7 @@ tv_config: dict[str, Any] = _load_json(
         "audio_pc_id": None,
         "screen_order": [],
         "show_company_screens": True,
+        "visible_companies": ["agencia", "backster"],
         "tv_overrides": {},
         "auto_return_seconds": TV_AUTO_RETURN_SECONDS,
         "tv_code": "",
@@ -431,6 +449,17 @@ tv_config.setdefault("screen_order", [])
 if not isinstance(tv_config.get("screen_order"), list):
     tv_config["screen_order"] = []
 tv_config.setdefault("show_company_screens", True)
+if not isinstance(tv_config.get("visible_companies"), list):
+    tv_config["visible_companies"] = (
+        ["agencia", "backster"] if tv_config.get("show_company_screens", True) else []
+    )
+else:
+    tv_config["visible_companies"] = [
+        str(c).strip().lower()
+        for c in tv_config["visible_companies"]
+        if str(c).strip().lower() in {"agencia", "backster"}
+    ]
+tv_config["show_company_screens"] = len(tv_config["visible_companies"]) > 0
 tv_config["audio_pc_id"] = None
 if not isinstance(tv_config.get("tv_overrides"), dict):
     tv_config["tv_overrides"] = {}
@@ -1173,13 +1202,55 @@ async def _sfu_watch_loop() -> None:
         await asyncio.sleep(1.2)
 
 
+class _UdpBeaconProtocol(asyncio.DatagramProtocol):
+    def __init__(self, http_port: int) -> None:
+        self.http_port = http_port
+        self.transport: asyncio.DatagramTransport | None = None
+
+    def connection_made(self, transport: asyncio.BaseTransport) -> None:
+        self.transport = transport  # type: ignore[assignment]
+
+    def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
+        try:
+            msg = data.decode("utf-8", errors="ignore").strip()
+            if msg.startswith("THALIX_DISCOVER"):
+                reply = json.dumps(
+                    {
+                        "thalix": True,
+                        "version": APP_VERSION,
+                        "port": self.http_port,
+                        "name": socket.gethostname(),
+                    }
+                ).encode("utf-8")
+                if self.transport:
+                    self.transport.sendto(reply, addr)
+        except Exception:
+            pass
+
+
+udp_beacon_transport: asyncio.BaseTransport | None = None
+
+
 @app.on_event("startup")
 async def _start_pnl_poller() -> None:
-    global pnl_poll_task, sfu_watch_task
+    global pnl_poll_task, sfu_watch_task, udp_beacon_transport
     if pnl_poll_task is None or pnl_poll_task.done():
         pnl_poll_task = asyncio.create_task(_pnl_poll_loop())
     if sfu_watch_task is None or sfu_watch_task.done():
         sfu_watch_task = asyncio.create_task(_sfu_watch_loop())
+    if udp_beacon_transport is None:
+        try:
+            loop = asyncio.get_running_loop()
+            http_port = int(os.environ.get("THALIX_SERVER_PORT", "8080") or 8080)
+            beacon_port = int(os.environ.get("THALIX_BEACON_PORT", "8084") or 8084)
+            transport, _ = await loop.create_datagram_endpoint(
+                lambda: _UdpBeaconProtocol(http_port),
+                local_addr=("0.0.0.0", beacon_port),
+                allow_broadcast=True,
+            )
+            udp_beacon_transport = transport
+        except Exception:
+            pass
 
 
 def _build_pc_pnl(pc: "PCState") -> dict[str, Any]:
@@ -2256,6 +2327,7 @@ async def _apply_tv_config(
     update_audio: bool = False,
     screen_order: list[str] | None = None,
     show_company_screens: bool | None = None,
+    visible_companies: list[str] | None = None,
 ) -> None:
     tgt = (target_tv_id or "all").strip() or "all"
     if hidden_pcs is not None:
@@ -2266,8 +2338,13 @@ async def _apply_tv_config(
         tv_config["only_online"] = bool(only_online)
     if screen_order is not None:
         tv_config["screen_order"] = list(dict.fromkeys([str(x).strip() for x in screen_order if str(x).strip()]))
-    if show_company_screens is not None:
+    if visible_companies is not None:
+        cleaned = list(dict.fromkeys([str(c).strip().lower() for c in visible_companies if str(c).strip().lower() in {"agencia", "backster"}]))
+        tv_config["visible_companies"] = cleaned
+        tv_config["show_company_screens"] = len(cleaned) > 0
+    elif show_company_screens is not None:
         tv_config["show_company_screens"] = bool(show_company_screens)
+        tv_config["visible_companies"] = ["agencia", "backster"] if show_company_screens else []
     if update_audio:
         tv_config["audio_pc_id"] = (audio_pc_id or "").strip().lower() or None
         await _sync_agent_audio_state()
@@ -2443,6 +2520,7 @@ class TVConfigRequest(BaseModel):
     audio_pc_id: str | None = None
     screen_order: list[str] | None = None
     show_company_screens: bool | None = None
+    visible_companies: list[str] | None = None
 
 
 class MobileRegisterRequest(BaseModel):
@@ -2771,37 +2849,18 @@ async def auth_sso(token: str, next_url: str = "/master") -> RedirectResponse:
 
 @app.post("/api/register")
 async def api_register(payload: RegisterRequest) -> JSONResponse:
-    role = "client"
-    ok, msg = auth_manager.create_user(payload.username, payload.password, payload.display_name, role)
+    ok, msg, code = auth_manager.register_self(payload.username, payload.password, payload.display_name)
     if not ok:
-        raise HTTPException(status_code=400, detail=msg)
-
-    session = auth_manager.authenticate(payload.username, payload.password)
-    if not session:
-        raise HTTPException(status_code=500, detail="Error iniciando sesión tras el registro.")
-
-    resp = JSONResponse(
+        raise HTTPException(status_code=code if code >= 400 else 400, detail=msg)
+    await broadcast_to_masters({"type": "users_updated", "users": auth_manager.list_users()})
+    return JSONResponse(
         {
             "ok": True,
-            "token": session["token"],
-            "user": {
-                "username": session["username"],
-                "display_name": session["display_name"],
-                "role": session["role"],
-                "is_default_password": session["is_default_password"],
-            },
+            "status": "pending",
+            "username": payload.username.strip().lower(),
+            "message": msg,
         }
     )
-    max_age_val = 30 * 24 * 3600 if session["role"] == "tv" else 8 * 3600
-    resp.set_cookie(
-        key=SESSION_COOKIE,
-        value=session["token"],
-        httponly=True,
-        samesite="lax",
-        path="/",
-        max_age=max_age_val,
-    )
-    return resp
 
 
 @app.post("/api/logout")
@@ -3150,67 +3209,9 @@ async def api_update_tv_config(payload: TVConfigRequest, request: Request) -> JS
         update_audio=("audio_pc_id" in payload.model_fields_set),
         screen_order=payload.screen_order,
         show_company_screens=payload.show_company_screens,
+        visible_companies=payload.visible_companies,
     )
     return JSONResponse({"ok": True, "tv_config": tv_config, "tvs": _build_tvs_summary()})
-
-
-@app.post("/api/system/reset")
-async def api_system_reset(request: Request) -> JSONResponse:
-    """Reinicia equipos guardados, claves TV y cache PnL para comenzar desde cero."""
-    require_session(request, {"admin"})
-    for k_t in list(tv_focus_tasks.keys()):
-        tsk = tv_focus_tasks.pop(k_t, None)
-        if tsk and not tsk.done():
-            tsk.cancel()
-
-    old_ids = list(pcs.keys())
-    for pid in old_ids:
-        st = pcs.pop(pid, None)
-        ws_obj = st.get("websocket") if isinstance(st, dict) else getattr(st, "websocket", None)
-        if ws_obj:
-            try:
-                await ws_obj.close()
-            except Exception:
-                pass
-    _persist_pcs_meta()
-
-    for viewer in list(tv_clients):
-        viewer.closed = True
-        try:
-            await viewer.websocket.close(code=4403)
-        except Exception:
-            pass
-    tv_clients.clear()
-
-    tv_pairing_state["keys"] = []
-    tv_pairing_state["tvs"] = {}
-    first_key = _create_one_time_tv_key("TV Principal")
-    tv_config["mode"] = "grid"
-    tv_config["focused_pc_id"] = None
-    tv_config["hidden_pcs"] = []
-    tv_config["focus_until"] = None
-    tv_config["focus_pinned"] = False
-    tv_config["only_online"] = False
-    tv_config["audio_pc_id"] = None
-    tv_config["tv_overrides"] = {}
-    tv_config["tv_code"] = first_key["code"]
-    _save_json(TV_CONFIG_FILE, tv_config)
-    _save_tv_pairing()
-
-    pnl_company_cache.clear()
-    pnl_series_history.clear()
-    pnl_company_errors.clear()
-    pnl_last_fingerprints.clear()
-    _save_pnl_cache()
-    global last_company_boards_fp
-    stock_company_cache.clear()
-    last_company_boards_fp = ""
-    _save_stock_cache()
-
-    for pid in old_ids:
-        await broadcast_to_masters({"type": "pc_removed", "pc_id": pid, "tv_config": tv_config})
-    await broadcast_tv_status_to_masters()
-    return JSONResponse({"ok": True, "tv_code": tv_config["tv_code"]})
 
 
 @app.post("/api/pcs")
@@ -3572,9 +3573,10 @@ async def api_register_mobile_device(payload: MobileRegisterRequest, request: Re
         raise HTTPException(status_code=400, detail="Identificador de dispositivo obligatorio.")
     existing = pcs.get(pid)
     is_admin = session["role"] == "admin"
+    is_admitted_user = is_admin or auth_manager.is_user_admitted(str(session.get("username") or ""))
     raw_token: str | None = None
     if not existing:
-        status = "accepted" if is_admin else "pending"
+        status = "accepted" if is_admitted_user else "pending"
         tok_hash = ""
         if status == "accepted":
             raw_token = secrets.token_urlsafe(32)
@@ -3604,7 +3606,7 @@ async def api_register_mobile_device(payload: MobileRegisterRequest, request: Re
             existing.worker_user = str(session.get("username") or "").strip()
         if payload.name.strip():
             existing.name = payload.name.strip()
-        if is_admin:
+        if is_admitted_user:
             existing.status = "accepted"
         if existing.status == "accepted":
             raw_token = secrets.token_urlsafe(32)
@@ -3620,17 +3622,15 @@ async def api_reject_pc(pc_id: str, request: Request) -> JSONResponse:
     require_session(request, {"admin"})
     if pc_id not in pcs:
         raise HTTPException(status_code=404, detail="Equipo no encontrado.")
-    pcs[pc_id].status = "rejected"
-    pcs[pc_id].device_token_hash = ""
-    _persist_pcs_meta()
-    await _notify_agent_status(pc_id)
-    if pcs[pc_id].websocket:
+    st = pcs.pop(pc_id)
+    if st.websocket:
         try:
-            await pcs[pc_id].websocket.close(code=4403)
+            await st.websocket.close(code=4403)
         except Exception:
             pass
+    _persist_pcs_meta()
     await broadcast_to_tvs({"type": "pc_removed", "pc_id": pc_id, "tv_config": tv_config})
-    await broadcast_to_masters({"type": "pc_status", "pc": pcs[pc_id].to_public_dict(include_frame=False)})
+    await broadcast_to_masters({"type": "pc_removed", "pc_id": pc_id, "tv_config": tv_config})
     return JSONResponse({"ok": True})
 
 
@@ -3772,15 +3772,30 @@ async def api_list_users(request: Request) -> JSONResponse:
     return JSONResponse({"users": auth_manager.list_users()})
 
 
-@app.post("/api/users")
-async def api_create_user(payload: CreateUserRequest, request: Request) -> JSONResponse:
+class AdmitUserRequest(BaseModel):
+    role: str = "client"
+
+
+@app.post("/api/users/{username}/admit")
+async def api_admit_user(username: str, payload: AdmitUserRequest, request: Request) -> JSONResponse:
     require_session(request, {"admin"})
-    ok, msg = auth_manager.create_user(
-        payload.username, payload.password, payload.display_name, payload.role
-    )
+    ok, msg = auth_manager.admit_user(username, role=payload.role)
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
-    return JSONResponse({"ok": True, "message": msg, "users": auth_manager.list_users()})
+    users = auth_manager.list_users()
+    await broadcast_to_masters({"type": "users_updated", "users": users})
+    return JSONResponse({"ok": True, "message": msg, "users": users})
+
+
+@app.post("/api/users/{username}/reject")
+async def api_reject_user(username: str, request: Request) -> JSONResponse:
+    session = require_session(request, {"admin"})
+    ok, msg = auth_manager.reject_user(username, current_username=session["username"])
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    users = auth_manager.list_users()
+    await broadcast_to_masters({"type": "users_updated", "users": users})
+    return JSONResponse({"ok": True, "message": msg, "users": users})
 
 
 @app.patch("/api/users/{username}")
@@ -3995,7 +4010,12 @@ async def ws_agent(websocket: WebSocket) -> None:
                 req_dev_type = "mobile" if data.get("device_type") == "mobile" else "pc"
                 supplied_token = str(data.get("device_token") or "")
                 existing = pcs.get(pc_id)
+                req_worker_init = str(data.get("worker_user") or "").strip()
                 status = existing.status if existing else "pending"
+                if status == "pending" and req_worker_init and auth_manager.is_user_admitted(req_worker_init):
+                    status = "accepted"
+                    if existing:
+                        existing.status = "accepted"
                 if status == "rejected":
                     if bool(data.get("re_request")):
                         status = "pending"

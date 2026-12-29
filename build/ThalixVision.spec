@@ -9,6 +9,7 @@ a = Analysis(
     binaries=[
         ('../rust_engine/target/release/thalix_sfu.exe', '.'),
         ('../rust_engine/target/release/thalix_capture.exe', '.'),
+        ('../rust_engine/target/release/thalix_auth.exe', '.'),
     ],
     datas=[
         ('../server', 'server'),

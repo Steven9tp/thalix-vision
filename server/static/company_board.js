@@ -144,15 +144,25 @@
   }
 
   function orderScreens(companyBoards, pcList, tvConfig) {
-    const showCompanies = !tvConfig || tvConfig.show_company_screens !== false;
-    const compItems = showCompanies
-      ? (Array.isArray(companyBoards) ? companyBoards : []).map((b) => ({
-          id: b.screen_id,
-          kind: "company",
-          board: b,
-          name: b.name,
-        }))
-      : [];
+    let visibleSet = null;
+    if (tvConfig && Array.isArray(tvConfig.visible_companies)) {
+      visibleSet = new Set(tvConfig.visible_companies.map((c) => String(c).toLowerCase()));
+    } else if (tvConfig && tvConfig.show_company_screens === false) {
+      visibleSet = new Set();
+    }
+    const compItems = (Array.isArray(companyBoards) ? companyBoards : [])
+      .filter((b) => {
+        if (visibleSet === null) return true;
+        const cid = String(b.company_id || b.id || "").toLowerCase();
+        const sid = String(b.screen_id || "").toLowerCase();
+        return visibleSet.has(cid) || (sid.includes("agencia") && visibleSet.has("agencia")) || (sid.includes("backster") && visibleSet.has("backster"));
+      })
+      .map((b) => ({
+        id: b.screen_id,
+        kind: "company",
+        board: b,
+        name: b.name,
+      }));
     const pcItems = (Array.isArray(pcList) ? pcList : []).map((p) => ({
       id: p.pc_id,
       kind: "pc",

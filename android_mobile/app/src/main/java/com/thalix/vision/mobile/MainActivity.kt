@@ -282,6 +282,52 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 @JavascriptInterface
+                fun registerAccount(ip: String, port: Int, displayName: String, username: String, password: String) {
+                    val cleanIp = ip.trim()
+                    val cleanPort = if (port in 1024..65535) port else defaultPort
+                    Thread {
+                        try {
+                            val url = URL("http://$cleanIp:$cleanPort/api/register")
+                            val conn = (url.openConnection() as HttpURLConnection).apply {
+                                connectTimeout = 4000
+                                readTimeout = 5000
+                                requestMethod = "POST"
+                                doOutput = true
+                                setRequestProperty("Content-Type", "application/json")
+                            }
+                            val body = JSONObject()
+                                .put("display_name", displayName.trim())
+                                .put("username", username.trim())
+                                .put("password", password)
+                                .toString()
+                            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                            val code = conn.responseCode
+                            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                            val raw = stream?.bufferedReader()?.readText().orEmpty()
+                            conn.disconnect()
+                            val j = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+                            if (code in 200..299 && j.optBoolean("ok", false)) {
+                                val msg = j.optString("message", "Solicitud enviada. Espera a que la PC Madre admita tu cuenta.")
+                                val safe = JSONObject.quote(msg)
+                                runOnUiThread {
+                                    webView.evaluateJavascript("window.__thalixEntryRegistered && window.__thalixEntryRegistered($safe)", null)
+                                }
+                            } else {
+                                val err = j.optString("detail", "No se pudo registrar la cuenta.")
+                                val safe = JSONObject.quote(err)
+                                runOnUiThread {
+                                    webView.evaluateJavascript("window.__thalixEntryError && window.__thalixEntryError($safe, true)", null)
+                                }
+                            }
+                        } catch (_: Exception) {
+                            runOnUiThread {
+                                webView.evaluateJavascript("window.__thalixEntryError && window.__thalixEntryError('No se pudo conectar al servidor.', false)", null)
+                            }
+                        }
+                    }.start()
+                }
+
+                @JavascriptInterface
                 fun setServerAddress(ip: String, port: Int) {
                     val cleanIp = ip.trim()
                     val cleanPort = if (port in 1024..65535) port else defaultPort
@@ -469,42 +515,15 @@ class MainActivity : AppCompatActivity() {
         setContentView(root)
 
         val rem = prefs.getBoolean("remember_creds", false)
-        val savedUser = prefs.getString("saved_user", "")?.trim().orEmpty()
-        val savedPass = prefs.getString("saved_pass", "").orEmpty()
-        val savedIp = prefs.getString("server_ip", "")?.trim().orEmpty()
-        val savedPort = prefs.getInt("server_port", defaultPort)
-
-        if (rem && savedUser.isNotEmpty() && savedPass.isNotEmpty() && savedIp.isNotEmpty()) {
-            loadingOverlay.visibility = View.VISIBLE
-            statusText.text = "Conectando a $savedIp:$savedPort..."
-            Thread {
-                val alive = isThalixServerAlive(savedIp, savedPort)
-                val (authOk, _) = if (alive) {
-                    loginAndInjectCookie(savedIp, savedPort, savedUser, savedPass)
-                } else {
-                    Pair(false, "")
-                }
-                runOnUiThread {
-                    if (authOk) {
-                        lastSessionUser = savedUser
-                        lastSessionPass = savedPass
-                        openServer(savedIp, savedPort)
-                    } else {
-                        loadingOverlay.visibility = View.GONE
-                        webView.loadUrl("file:///android_asset/mobile_entry.html")
-                    }
-                }
-            }.start()
-        } else {
-            if (!rem) {
-                prefs.edit().remove("saved_user").remove("saved_pass").remove("server_ip").commit()
-            }
-            CookieManager.getInstance().removeAllCookies {
-                CookieManager.getInstance().flush()
-                runOnUiThread {
-                    loadingOverlay.visibility = View.GONE
-                    webView.loadUrl("file:///android_asset/mobile_entry.html")
-                }
+        if (!rem) {
+            prefs.edit().remove("saved_user").remove("saved_pass").commit()
+        }
+        // Siempre abre la pantalla de acceso (si "Guardar credenciales" está activo, pre-llena usuario y contraseña para solo pulsar Ingresar).
+        CookieManager.getInstance().removeAllCookies {
+            CookieManager.getInstance().flush()
+            runOnUiThread {
+                loadingOverlay.visibility = View.GONE
+                webView.loadUrl("file:///android_asset/mobile_entry.html")
             }
         }
     }
@@ -649,7 +668,28 @@ class MainActivity : AppCompatActivity() {
         return null
     }
 
+    private fun discoverUdpBeacon(): String? {
+        return try {
+            val sock = java.net.DatagramSocket().apply {
+                broadcast = true
+                soTimeout = 350
+            }
+            val msg = "THALIX_DISCOVER_V6".toByteArray(Charsets.UTF_8)
+            val pkt = java.net.DatagramPacket(msg, msg.size, java.net.InetAddress.getByName("255.255.255.255"), 8084)
+            sock.send(pkt)
+            val buf = ByteArray(512)
+            val resp = java.net.DatagramPacket(buf, buf.size)
+            sock.receive(resp)
+            val text = String(resp.data, 0, resp.length, Charsets.UTF_8)
+            sock.close()
+            if (text.contains("\"thalix\"")) resp.address.hostAddress else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun discoverLanServer(port: Int): String? {
+        discoverUdpBeacon()?.let { return it }
         val prefix = getLocalPrefix() ?: return null
         val pool = Executors.newFixedThreadPool(48)
         val futures = mutableListOf<Future<String?>>()

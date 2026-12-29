@@ -1,5 +1,5 @@
 [workspace]
-members = ["thalix_sfu", "thalix_capture"]
+members = ["thalix_sfu", "thalix_capture", "thalix_auth"]
 resolver = "2"
 
 [profile.release]

@@ -432,7 +432,28 @@ class MainActivity : AppCompatActivity() {
         return null
     }
 
+    private fun discoverUdpBeacon(): String? {
+        return try {
+            val sock = java.net.DatagramSocket().apply {
+                broadcast = true
+                soTimeout = 350
+            }
+            val msg = "THALIX_DISCOVER_V6".toByteArray(Charsets.UTF_8)
+            val pkt = java.net.DatagramPacket(msg, msg.size, java.net.InetAddress.getByName("255.255.255.255"), 8084)
+            sock.send(pkt)
+            val buf = ByteArray(512)
+            val resp = java.net.DatagramPacket(buf, buf.size)
+            sock.receive(resp)
+            val text = String(resp.data, 0, resp.length, Charsets.UTF_8)
+            sock.close()
+            if (text.contains("\"thalix\"")) resp.address.hostAddress else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun discoverLanServer(port: Int): String? {
+        discoverUdpBeacon()?.let { return it }
         val prefix = getLocalPrefix() ?: return null
         val pool = Executors.newFixedThreadPool(48)
         val futures = mutableListOf<Future<String?>>()

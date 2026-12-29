@@ -1296,9 +1296,12 @@ function renderEqManagementList() {
   const rejected = all.filter((p) => p.status === "rejected");
   const hiddenSet = new Set(tvConfig.hidden_pcs || []);
 
-  document.getElementById("tab-eq-accepted").textContent = `Aceptadas (${accepted.length})`;
-  document.getElementById("tab-eq-pending").textContent = `Pendientes (${pending.length})`;
-  document.getElementById("tab-eq-rejected").textContent = `Rechazadas (${rejected.length})`;
+  const tabAcc = document.getElementById("tab-eq-accepted");
+  if (tabAcc) tabAcc.textContent = `Aceptadas (${accepted.length})`;
+  const tabPen = document.getElementById("tab-eq-pending");
+  if (tabPen) tabPen.textContent = `Pendientes (${pending.length})`;
+  const tabRej = document.getElementById("tab-eq-rejected");
+  if (tabRej) tabRej.textContent = `Rechazadas (${rejected.length})`;
 
   const listEl = document.getElementById("eq-tab-list");
   listEl.innerHTML = "";
@@ -1786,6 +1789,11 @@ function connectWebSocket() {
     } else if (msg.type === "company_boards" && Array.isArray(msg.company_boards)) {
       window.__thalixCompanyBoards = msg.company_boards;
       if (typeof renderCompanyBoardCards === "function") renderCompanyBoardCards();
+    } else if (msg.type === "users_updated") {
+      loadUsersPreview();
+      if (typeof modalUsers !== "undefined" && modalUsers && modalUsers.style.display !== "none") {
+        loadUsersModal();
+      }
     } else if (msg.type === "tv_status") {
       if (msg.tv_config) tvConfig = msg.tv_config;
       if (typeof renderCompanyBoardCards === "function") renderCompanyBoardCards();
@@ -1854,10 +1862,48 @@ function applyGridScreenOrder() {
   });
 }
 
+function _syncCompanyPillsUI() {
+  const pills = document.querySelectorAll("#tv-company-pills [data-comp-preset]");
+  if (!pills.length) return;
+  const vc = Array.isArray(tvConfig.visible_companies)
+    ? tvConfig.visible_companies.map((c) => String(c).toLowerCase())
+    : tvConfig.show_company_screens === false
+      ? []
+      : ["agencia", "backster"];
+  const hasA = vc.includes("agencia");
+  const hasB = vc.includes("backster");
+  const activeKey = hasA && hasB ? "both" : hasA ? "agencia" : hasB ? "backster" : "none";
+  pills.forEach((btn) => {
+    const isAct = btn.dataset.compPreset === activeKey;
+    btn.classList.toggle("btn-cyan", isAct);
+    btn.classList.toggle("btn-slate", !isAct);
+  });
+}
+
+document.querySelectorAll("#tv-company-pills [data-comp-preset]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const p = btn.dataset.compPreset;
+    const vc = p === "agencia" ? ["agencia"] : p === "backster" ? ["backster"] : p === "both" ? ["agencia", "backster"] : [];
+    updateTvConfig({ visible_companies: vc });
+  });
+});
+
 function renderCompanyBoardCards() {
+  _syncCompanyPillsUI();
   if (!gridEl || !window.ThalixBoards) return;
-  const showCompanies = tvConfig.show_company_screens !== false;
-  const boards = showCompanies && Array.isArray(window.__thalixCompanyBoards) ? window.__thalixCompanyBoards : [];
+  const vc = Array.isArray(tvConfig.visible_companies)
+    ? new Set(tvConfig.visible_companies.map((c) => String(c).toLowerCase()))
+    : tvConfig.show_company_screens === false
+      ? new Set()
+      : null;
+  const rawBoards = Array.isArray(window.__thalixCompanyBoards) ? window.__thalixCompanyBoards : [];
+  const boards = vc === null
+    ? rawBoards
+    : rawBoards.filter((b) => {
+        const cid = String(b.company_id || b.id || "").toLowerCase();
+        const sid = String(b.screen_id || "").toLowerCase();
+        return vc.has(cid) || (sid.includes("agencia") && vc.has("agencia")) || (sid.includes("backster") && vc.has("backster"));
+      });
   const activeIds = new Set(boards.map((b) => b.screen_id));
   for (const [id, el] of companyCardMap.entries()) {
     if (!activeIds.has(id)) {
@@ -2100,7 +2146,8 @@ function openAddPcModal() {
   addPcName.focus();
 }
 
-document.getElementById("btn-cfg-add-pc").addEventListener("click", openAddPcModal);
+const btnCfgAddPc = document.getElementById("btn-cfg-add-pc");
+if (btnCfgAddPc) btnCfgAddPc.addEventListener("click", openAddPcModal);
 document.getElementById("add-pc-cancel").addEventListener("click", () => {
   modalAddPc.style.display = "none";
 });
@@ -2281,11 +2328,43 @@ async function loadUsersModal() {
   for (const u of data.users || []) {
     const row = document.createElement("div");
     row.className = "sidebar-item";
+    const isPending = u.status === "pending";
     const isAdmin = u.role === "admin";
-    const roleLabel = isAdmin ? "Admin" : u.role === "tv" ? "TV" : "Cliente";
-    const activeBadge = u.active_session
-      ? `<span class="badge-chip" style="background:#f0fdf4;border-color:#bbf7d0;color:#166534;">En uso</span>`
+    const roleLabel = isPending ? "Pendiente" : isAdmin ? "Admin" : u.role === "tv" ? "TV" : "Cliente";
+    const activeBadge = !isPending && u.active_session
+      ? `<span class="badge-chip" style="background:#f0fdf4;border-color:#bbf7d0;color:#166534;">En uso (${u.active_sessions || 1})</span>`
       : "";
+    if (isPending) {
+      row.innerHTML = `
+        <div class="sidebar-item-top">
+          <div class="sidebar-item-info">
+            <span class="role-chip role-client">Pendiente</span>
+            <span class="sidebar-item-name">${escapeHtml(u.display_name || u.username)} (@${escapeHtml(u.username)})</span>
+          </div>
+          <div class="sidebar-item-tools">
+            <button class="btn-mini btn-cyan" data-u-admit="client">Admitir Cliente</button>
+            <button class="btn-mini btn-slate" data-u-admit="admin">Admitir Admin</button>
+            <button class="btn-mini btn-coral" data-u-reject>Rechazar</button>
+          </div>
+        </div>
+      `;
+      row.querySelectorAll("[data-u-admit]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const r = await fetch(`/api/users/${encodeURIComponent(u.username)}/admit`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ role: btn.dataset.uAdmit }),
+          });
+          if (r.ok) { loadUsersModal(); loadUsersPreview(); }
+        });
+      });
+      row.querySelector("[data-u-reject]").addEventListener("click", async () => {
+        const r = await fetch(`/api/users/${encodeURIComponent(u.username)}/reject`, { method: "POST" });
+        if (r.ok) { loadUsersModal(); loadUsersPreview(); }
+      });
+      usersListEl.appendChild(row);
+      continue;
+    }
     const forceBtn = u.active_session
       ? `<button class="btn-mini btn-slate" data-force-logout="${u.username}">Desconectar</button>`
       : "";
@@ -2351,30 +2430,33 @@ document.getElementById("btn-open-users").addEventListener("click", () => {
 document.getElementById("users-close").addEventListener("click", () => {
   modalUsers.style.display = "none";
 });
-document.getElementById("btn-create-user").addEventListener("click", async () => {
-  const displayInput = document.getElementById("new-u-display");
-  const displayName = displayInput ? displayInput.value.trim() : "";
-  const username = document.getElementById("new-u-name").value.trim();
-  const password = document.getElementById("new-u-pass").value;
-  const role = document.getElementById("new-u-role").value;
-  const res = await fetch("/api/users", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username, password, display_name: displayName || username, role }),
+const btnCreateUserEl = document.getElementById("btn-create-user");
+if (btnCreateUserEl) {
+  btnCreateUserEl.addEventListener("click", async () => {
+    const displayInput = document.getElementById("new-u-display");
+    const displayName = displayInput ? displayInput.value.trim() : "";
+    const username = document.getElementById("new-u-name").value.trim();
+    const password = document.getElementById("new-u-pass").value;
+    const role = document.getElementById("new-u-role").value;
+    const res = await fetch("/api/users", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password, display_name: displayName || username, role }),
+    });
+    const d = await res.json();
+    if (!res.ok) {
+      usersMsgEl.style.color = "#991b1b";
+      usersMsgEl.textContent = d.detail || "No se pudo crear el usuario.";
+      return;
+    }
+    if (displayInput) displayInput.value = "";
+    document.getElementById("new-u-name").value = "";
+    document.getElementById("new-u-pass").value = "";
+    usersMsgEl.style.color = "#166534";
+    usersMsgEl.textContent = "Usuario creado.";
+    loadUsersModal();
   });
-  const d = await res.json();
-  if (!res.ok) {
-    usersMsgEl.style.color = "#991b1b";
-    usersMsgEl.textContent = d.detail || "No se pudo crear el usuario.";
-    return;
-  }
-  if (displayInput) displayInput.value = "";
-  document.getElementById("new-u-name").value = "";
-  document.getElementById("new-u-pass").value = "";
-  usersMsgEl.style.color = "#166534";
-  usersMsgEl.textContent = "Usuario creado.";
-  loadUsersModal();
-});
+}
 
 let pnlCompaniesDraft = [];
 

@@ -206,6 +206,33 @@
         </label>
         <div id="login-step-err" class="err-msg"></div>
         <button type="submit" class="btn-pill-white">Continuar →</button>
+        <button type="button" id="btn-open-register" class="btn-pill-ghost">Crear cuenta</button>
+      </form>
+    </section>
+
+    <section class="glass-card" id="step-register" hidden>
+      <div class="card-head">
+        <h2 class="card-title">Crear cuenta</h2>
+        <span class="step-badge">Registro</span>
+      </div>
+      <form id="form-step-register" class="form-stack">
+        <div>
+          <label class="field-lbl" for="reg-name">Nombre</label>
+          <input id="reg-name" class="input-dark" type="text" placeholder="Tu nombre" required />
+        </div>
+        <div>
+          <label class="field-lbl" for="reg-user">Usuario</label>
+          <input id="reg-user" class="input-dark" type="text" autocomplete="username" placeholder="usuario" required />
+        </div>
+        <div>
+          <label class="field-lbl" for="reg-pass">Contraseña</label>
+          <input id="reg-pass" class="input-dark" type="password" autocomplete="new-password" placeholder="Mínimo 4 caracteres" required />
+        </div>
+        <div id="reg-step-err" class="err-msg"></div>
+        <div class="btn-row">
+          <button type="button" id="btn-back-from-reg" class="btn-pill-ghost">Volver</button>
+          <button type="submit" id="btn-reg-submit" class="btn-pill-white">Solicitar acceso</button>
+        </div>
       </form>
     </section>
 
@@ -237,7 +264,11 @@
 
   <script>
     const stepLogin = document.getElementById("step-login");
+    const stepRegister = document.getElementById("step-register");
     const stepServer = document.getElementById("step-server");
+    const regErr = document.getElementById("reg-step-err");
+    const btnRegSubmit = document.getElementById("btn-reg-submit");
+    let pendingRegisterMode = false;
     const userEl = document.getElementById("entry-user");
     const passEl = document.getElementById("entry-pass");
     const remEl = document.getElementById("entry-remember");
@@ -299,6 +330,38 @@
       }
     });
 
+    document.getElementById("btn-open-register").addEventListener("click", () => {
+      loginErr.textContent = "";
+      regErr.textContent = "";
+      stepLogin.hidden = true;
+      stepRegister.hidden = false;
+    });
+
+    document.getElementById("btn-back-from-reg").addEventListener("click", () => {
+      pendingRegisterMode = false;
+      stepRegister.hidden = true;
+      stepLogin.hidden = false;
+    });
+
+    document.getElementById("form-step-register").addEventListener("submit", (e) => {
+      e.preventDefault();
+      regErr.textContent = "";
+      const dn = document.getElementById("reg-name").value.trim();
+      const u = document.getElementById("reg-user").value.trim();
+      const p = document.getElementById("reg-pass").value;
+      if (!u || p.length < 4) {
+        regErr.textContent = "Usuario y contraseña (mín. 4) obligatorios.";
+        return;
+      }
+      pendingRegisterMode = true;
+      stepRegister.hidden = true;
+      stepServer.hidden = false;
+      if (!ipEl.value.trim() && window.ThalixAndroidMobile && ThalixAndroidMobile.discoverServerForEntry) {
+        const port = parseInt(portEl.value || "8080", 10) || 8080;
+        ThalixAndroidMobile.discoverServerForEntry(port);
+      }
+    });
+
     document.getElementById("form-step-server").addEventListener("submit", (e) => {
       e.preventDefault();
       const ip = ipEl.value.trim();
@@ -308,12 +371,31 @@
         return;
       }
       serverErr.classList.add("ok-msg");
-      serverErr.textContent = "Verificando acceso...";
+      serverErr.textContent = pendingRegisterMode ? "Enviando solicitud..." : "Verificando acceso...";
       btnConnect.disabled = true;
-      if (window.ThalixAndroidMobile && ThalixAndroidMobile.savePrefsAndConnect) {
+      if (pendingRegisterMode && window.ThalixAndroidMobile && ThalixAndroidMobile.registerAccount) {
+        const dn = document.getElementById("reg-name").value.trim();
+        const u = document.getElementById("reg-user").value.trim();
+        const p = document.getElementById("reg-pass").value;
+        ThalixAndroidMobile.registerAccount(ip, port, dn, u, p);
+      } else if (window.ThalixAndroidMobile && ThalixAndroidMobile.savePrefsAndConnect) {
         ThalixAndroidMobile.savePrefsAndConnect(ip, port, userEl.value.trim(), passEl.value, remEl.checked);
       }
     });
+
+    window.__thalixEntryRegistered = function(msg) {
+      pendingRegisterMode = false;
+      btnConnect.disabled = false;
+      const u = document.getElementById("reg-user").value.trim();
+      if (u) userEl.value = u;
+      document.getElementById("reg-pass").value = "";
+      serverErr.textContent = "";
+      stepServer.hidden = true;
+      stepRegister.hidden = true;
+      stepLogin.hidden = false;
+      loginErr.classList.add("ok-msg");
+      loginErr.textContent = msg || "Solicitud enviada. Espera a que la PC Madre admita tu cuenta.";
+    };
 
     window.__thalixEntryDiscovered = function(foundIp) {
       btnScan.disabled = false;

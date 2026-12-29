@@ -177,6 +177,7 @@ server_instance: uvicorn.Server | None = None
 server_thread: threading.Thread | None = None
 server_running_port: int = 0
 sfu_process: subprocess.Popen | None = None
+auth_process: subprocess.Popen | None = None
 SFU_SECRET_FILE = USER_STATE_DIR / "sfu_secret.txt"
 
 
@@ -206,9 +207,59 @@ def _get_or_create_sfu_secret() -> str:
         return "thalix-local-sfu-secret"
 
 
+def _start_auth(port: int) -> None:
+    global auth_process
+    _stop_auth()
+    auth_bin = _find_rust_binary("thalix_auth.exe")
+    if not auth_bin:
+        os.environ["THALIX_AUTH_PORT"] = "0"
+        return
+    auth_port = port + 3
+    secret = _get_or_create_sfu_secret()
+    data_dir = str(USER_STATE_DIR / "data")
+    os.environ["THALIX_AUTH_PORT"] = str(auth_port)
+    os.environ["THALIX_AUTH_SECRET"] = secret
+    os.environ["THALIX_DATA_DIR"] = data_dir
+    os.environ["THALIX_SERVER_PORT"] = str(port)
+    env = os.environ.copy()
+    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        auth_process = subprocess.Popen(
+            [str(auth_bin)],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=creation_flags,
+        )
+        for _ in range(25):
+            if is_port_open("127.0.0.1", auth_port):
+                break
+            time.sleep(0.08)
+    except Exception:
+        auth_process = None
+        os.environ["THALIX_AUTH_PORT"] = "0"
+
+
+def _stop_auth() -> None:
+    global auth_process
+    proc = auth_process
+    auth_process = None
+    os.environ["THALIX_AUTH_PORT"] = "0"
+    if proc is not None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=2)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+
 def _start_sfu(port: int) -> None:
     global sfu_process
     _stop_sfu()
+    _stop_auth()
     sfu_bin = _find_rust_binary("thalix_sfu.exe")
     if not sfu_bin:
         os.environ["THALIX_SFU_PORT"] = "0"
@@ -487,6 +538,7 @@ def start_local_server(port: int = 8080) -> bool:
 
     from server import main as server_mod
 
+    _start_auth(port)
     _start_sfu(port)
     server_mod.set_server_port(port)
     cfg_kwargs: dict[str, Any] = dict(
@@ -524,6 +576,7 @@ def start_local_server(port: int = 8080) -> bool:
 def stop_local_server() -> None:
     global server_instance, server_thread, server_running_port
     _stop_sfu()
+    _stop_auth()
     inst, th = server_instance, server_thread
     server_instance = None
     server_thread = None
@@ -541,8 +594,45 @@ def _is_local_target_ip(target_ip: str) -> bool:
     return cleaned in set(get_lan_ips())
 
 
+def _discover_udp_beacon(beacon_port: int = 8084, timeout: float = 0.35) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.settimeout(timeout)
+        sock.sendto(b"THALIX_DISCOVER_V6", ("255.255.255.255", beacon_port))
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                raw, addr = sock.recvfrom(1024)
+                ip = addr[0]
+                if ip in seen:
+                    continue
+                info = json.loads(raw.decode("utf-8", errors="ignore"))
+                if info.get("thalix"):
+                    seen.add(ip)
+                    found.append({
+                        "ip": ip,
+                        "port": int(info.get("port") or 8080),
+                        "name": str(info.get("name") or ip),
+                        "version": str(info.get("version") or ""),
+                    })
+            except socket.timeout:
+                break
+            except Exception:
+                continue
+        sock.close()
+    except Exception:
+        pass
+    return found
+
+
 def discover_lan_servers(port: int = 8080) -> list[dict[str, Any]]:
     """Escanea las subredes LAN locales buscando servidores Thalix Vision activos."""
+    beacon_hits = _discover_udp_beacon(8084, timeout=0.35)
+    if beacon_hits:
+        return beacon_hits
     lan_ips = get_lan_ips()
     self_ips = set(lan_ips)
     prefixes: list[str] = []
@@ -1651,6 +1741,19 @@ async def local_login(payload: LoginPayload) -> JSONResponse:
             detail="No se encontró el Servidor Principal activo en la red. Verifica que la PC Servidor esté encendida.",
         )
 
+    if resp_data.get("status") == "pending" or "user" not in resp_data:
+        return JSONResponse(
+            {
+                "ok": True,
+                "status": "pending",
+                "username": payload.username.strip().lower(),
+                "message": resp_data.get(
+                    "message",
+                    "Solicitud enviada. Espera a que la PC Madre admita tu cuenta.",
+                ),
+            }
+        )
+
     user = resp_data["user"]
     role = "admin" if user.get("role") == "admin" else "client"
     user["role"] = role
@@ -1797,6 +1900,19 @@ async def local_register(payload: RegisterPayload) -> JSONResponse:
         raise HTTPException(
             status_code=503,
             detail="No se encontró el Servidor Principal activo en la red. Verifica que la PC Servidor esté encendida.",
+        )
+
+    if resp_data.get("status") == "pending" or "user" not in resp_data:
+        return JSONResponse(
+            {
+                "ok": True,
+                "status": "pending",
+                "username": payload.username.strip().lower(),
+                "message": resp_data.get(
+                    "message",
+                    "Solicitud enviada. Espera a que la PC Madre admita tu cuenta.",
+                ),
+            }
         )
 
     user = resp_data["user"]

@@ -527,10 +527,8 @@
           <span class="mob-sec-title" style="font-size:1.22rem;">Equipos y Usuarios</span>
         </div>
         <div id="mob-eq-filters" class="mob-filter-pills">
-          <button type="button" class="mob-filter-pill active" data-eqf="all">Todos</button>
+          <button type="button" class="mob-filter-pill active" data-eqf="accepted">Aceptados</button>
           <button type="button" class="mob-filter-pill" data-eqf="pending">Pendientes</button>
-          <button type="button" class="mob-filter-pill" data-eqf="accepted">Aceptados</button>
-          <button type="button" class="mob-filter-pill" data-eqf="rejected">Rechazados</button>
           <button type="button" class="mob-filter-pill" data-eqf="users">Usuarios</button>
         </div>
         <div id="mob-devices-list" class="mob-list"></div>
@@ -576,8 +574,13 @@
         </div>
 
         <div class="mob-card">
-          <div class="mob-card-title">TVs vinculadas</div>
-          <div id="mob-tvs-list" class="mob-list"></div>
+          <div class="mob-card-title">Pantallas de Stock (Empresas)</div>
+          <div id="mob-company-pills" class="mob-filter-pills" style="margin-top:8px;">
+            <button type="button" class="mob-filter-pill" data-comp-preset="agencia">Agencia Textil</button>
+            <button type="button" class="mob-filter-pill" data-comp-preset="backster">BACKSTER</button>
+            <button type="button" class="mob-filter-pill active" data-comp-preset="both">Ambas</button>
+            <button type="button" class="mob-filter-pill" data-comp-preset="none">Ninguna</button>
+          </div>
         </div>
       </div>
 
@@ -625,10 +628,6 @@
             <span>Guardar credenciales</span>
             <input id="mob-adm-remember" type="checkbox" style="width:18px;height:18px;accent-color:#111111;" />
           </label>
-          <button id="mob-btn-reset" type="button" class="mob-menu-row">
-            <span>Empezar desde cero</span>
-            <span>›</span>
-          </button>
         </div>
 
         <button id="mob-adm-logout" type="button" class="mob-btn-danger">Cerrar sesión</button>

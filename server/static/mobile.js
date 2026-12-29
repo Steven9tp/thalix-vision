@@ -21,7 +21,7 @@
   let lastAuthUser = "";
   let lastAuthPass = "";
   let admSearchQuery = "";
-  let eqFilter = "all";
+  let eqFilter = "accepted";
   let detailPcId = null;
 
   function showMobToast(msg, isErr = false) {
@@ -634,6 +634,8 @@
       } else if (msg.type === "company_boards" && Array.isArray(msg.company_boards)) {
         window.__thalixMobCompanyBoards = msg.company_boards;
         renderScreens();
+      } else if (msg.type === "users_updated") {
+        renderUsers(msg.users || []);
       } else if (msg.type === "tv_status") {
         if (msg.tv_config) tvConfig = msg.tv_config;
         if (Array.isArray(msg.tvs)) {
@@ -1049,6 +1051,7 @@
 
   function renderTvs(tvs = []) {
     const el = document.getElementById("mob-tvs-list");
+    if (!el) return;
     if (!tvs || tvs.length === 0) {
       el.innerHTML = `<div style="color:var(--muted);font-size:0.84rem;text-align:center;">Ninguna TV conectada</div>`;
       return;
@@ -1119,9 +1122,37 @@
     el.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", () => handlePcAction(b.dataset.del, "delete", b)));
   }
 
+  document.querySelectorAll("#mob-company-pills [data-comp-preset]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const p = btn.dataset.compPreset;
+      const vc = p === "agencia" ? ["agencia"] : p === "backster" ? ["backster"] : p === "both" ? ["agencia", "backster"] : [];
+      document.querySelectorAll("#mob-company-pills [data-comp-preset]").forEach((b) => b.classList.toggle("active", b === btn));
+      try {
+        await api("/api/tv/config", { method: "POST", body: JSON.stringify({ visible_companies: vc }) });
+      } catch (_) {}
+    });
+  });
+
   function renderUsers(users = []) {
     const el = document.getElementById("mob-users-list");
-    el.innerHTML = users.map((u) => `
+    const pending = users.filter((u) => u.status === "pending");
+    const admitted = users.filter((u) => u.status !== "pending");
+    let html = "";
+    if (pending.length) {
+      html += `<div style="font-size:0.78rem;font-weight:700;color:#71717a;margin:4px 0;">Solicitudes por admitir (${pending.length})</div>`;
+      html += pending.map((u) => `
+        <div class="mob-item-row">
+          <div class="mob-item-meta">
+            <span class="mob-item-title">${escapeHtml(u.display_name || u.username)}</span>
+            <span class="mob-item-sub">@${escapeHtml(u.username)} · Pendiente</span>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="mob-btn" data-u-admit="${escapeHtml(u.username)}" style="width:auto;padding:6px 10px;font-size:0.75rem;">Admitir</button>
+            <button type="button" class="mob-btn-outline" data-u-reject="${escapeHtml(u.username)}" style="width:auto;padding:6px 10px;font-size:0.75rem;color:var(--danger);border-color:#fecaca;">Rechazar</button>
+          </div>
+        </div>`).join("");
+    }
+    html += admitted.map((u) => `
       <div class="mob-item-row">
         <div class="mob-item-meta">
           <span class="mob-item-title">${escapeHtml(u.display_name || u.username)}</span>
@@ -1133,6 +1164,15 @@
           <option value="client" ${u.role === "client" ? "selected" : ""}>Cliente</option>
         </select>
       </div>`).join("");
+    el.innerHTML = html;
+    el.querySelectorAll("[data-u-admit]").forEach((btn) => btn.addEventListener("click", async () => {
+      try { await api(`/api/users/${encodeURIComponent(btn.dataset.uAdmit)}/admit`, { method: "POST", body: JSON.stringify({ role: "client" }) }); loadAdmin(); }
+      catch (_) {}
+    }));
+    el.querySelectorAll("[data-u-reject]").forEach((btn) => btn.addEventListener("click", async () => {
+      try { await api(`/api/users/${encodeURIComponent(btn.dataset.uReject)}/reject`, { method: "POST" }); loadAdmin(); }
+      catch (_) {}
+    }));
     el.querySelectorAll("[data-u-role]").forEach((sel) => sel.addEventListener("change", async () => {
       try { await api(`/api/users/${encodeURIComponent(sel.dataset.uRole)}`, { method: "PATCH", body: JSON.stringify({ role: sel.value }) }); }
       catch (_) { loadAdmin(); }

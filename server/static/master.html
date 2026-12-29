@@ -364,11 +364,6 @@
               </div>
               <div id="cfg-tv-keys-list" style="display: flex; flex-direction: column; gap: 6px; font-size: 0.8rem; color: #52525b;"></div>
             </div>
-
-            <div class="stat-card" style="display: flex; flex-direction: column; gap: 8px;">
-              <div class="stat-label" style="margin: 0;">TVs vinculadas</div>
-              <div id="cfg-paired-tvs" style="display: flex; flex-direction: column; gap: 6px; font-size: 0.82rem; color: #52525b;">Sin TVs vinculadas</div>
-            </div>
           </section>
 
           <!-- Tarjeta B: Proyección y Celular -->
@@ -383,6 +378,13 @@
                 <button id="btn-tv-all" class="btn-action btn-cyan" type="button">Todas</button>
                 <button id="btn-tv-online" class="btn-action btn-slate" type="button">Solo activas</button>
                 <button id="btn-tv-fit" class="btn-action btn-slate" type="button">Encuadre: Ajustar</button>
+              </div>
+              <div class="stat-label" style="margin: 4px 0 0;">Pantallas de Stock (Empresas)</div>
+              <div id="tv-company-pills" class="btn-row">
+                <button type="button" class="btn-mini btn-slate" data-comp-preset="agencia">Agencia Textil</button>
+                <button type="button" class="btn-mini btn-slate" data-comp-preset="backster">BACKSTER</button>
+                <button type="button" class="btn-mini btn-cyan" data-comp-preset="both">Ambas</button>
+                <button type="button" class="btn-mini btn-slate" data-comp-preset="none">Ninguna</button>
               </div>
               <div id="cfg-tv-msg" class="modal-msg" style="font-weight: 600;"></div>
             </div>
@@ -404,14 +406,12 @@
           <!-- Tarjeta 1: Gestión de Equipos -->
           <section class="panel-card">
             <div class="card-header-clean">
-              <h3>Gestión de Equipos</h3>
-              <button id="btn-cfg-add-pc" type="button" class="btn-mini btn-cyan">+ Agregar PC</button>
+              <h3>Equipos Aceptados</h3>
             </div>
 
             <div class="settings-tabs">
               <button type="button" class="settings-tab active" data-eqtab="accepted" id="tab-eq-accepted">Aceptadas (0)</button>
               <button type="button" class="settings-tab" data-eqtab="pending" id="tab-eq-pending">Pendientes (0)</button>
-              <button type="button" class="settings-tab" data-eqtab="rejected" id="tab-eq-rejected">Rechazadas (0)</button>
             </div>
 
             <div id="eq-tab-list" class="sidebar-list" style="max-height: 420px;"></div>
@@ -615,10 +615,6 @@
               <span class="toggle-title">Guardar credenciales</span>
               <span class="switch"><input type="checkbox" id="prof-adm-remember" /><span></span></span>
             </label>
-            <div class="divider-light"></div>
-            <div class="btn-row">
-              <button id="btn-system-reset" type="button" class="btn-action btn-coral">Empezar desde cero</button>
-            </div>
             <div id="srv-sys-msg" class="modal-msg" style="font-weight: 600;"></div>
             <div class="divider-light"></div>
             <div style="display: flex; flex-direction: column; gap: 8px;">
@@ -777,31 +773,8 @@
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
           <div class="field-group">
             <label for="new-u-display">Nombre</label>
-            <input id="new-u-display" type="text" class="modal-input" placeholder="Nombre" />
-          </div>
-          <div class="field-group">
-            <label for="new-u-name">Usuario</label>
-            <input id="new-u-name" type="text" class="modal-input" placeholder="Usuario" />
-          </div>
-        </div>
-        <div style="display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: end;">
-          <div class="field-group">
-            <label for="new-u-pass">Contraseña</label>
-            <input id="new-u-pass" type="password" class="modal-input" placeholder="••••" />
-          </div>
-          <div class="field-group">
-            <label for="new-u-role">Rol</label>
-            <select id="new-u-role" class="modal-input">
-              <option value="client">Cliente</option>
-              <option value="tv">TV</option>
-              <option value="admin">Administrador</option>
-            </select>
-          </div>
-          <button id="btn-create-user" class="btn-action btn-cyan" type="button" style="height: 38px;">Crear</button>
-        </div>
-      </div>
       <div id="users-msg" class="modal-msg"></div>
-      <div id="users-list" class="sidebar-list" style="max-height: 280px;"></div>
+      <div id="users-list" class="sidebar-list" style="max-height: 360px;"></div>
     </div>
   </div>
 
