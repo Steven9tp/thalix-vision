@@ -1260,7 +1260,8 @@
     return 0;
   }
   function applyMobUpdateInfo(data, manual = false) {
-    const info = data && data.targets && data.targets.mobile;
+    const targetKey = window.ThalixIOSMobile ? "ios" : "mobile";
+    const info = data && data.targets && data.targets[targetKey];
     const banner = document.getElementById("mob-update-banner");
     const txt = document.getElementById("mob-update-text");
     const localVer = (window.ThalixAndroidMobile && typeof window.ThalixAndroidMobile.getAppVersion === "function")

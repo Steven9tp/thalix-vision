@@ -87,6 +87,8 @@ def _fetch_github_release(force: bool = False) -> dict[str, Any] | None:
                 assets_map["tv"] = {"version": tag, "size": sz, "download_url": dl, "notes": notes, "available": True, "source": "github", "sha256": ""}
             elif aname.endswith(".apk") and ("movil" in aname or "mobile" in aname) and "mobile" not in assets_map:
                 assets_map["mobile"] = {"version": tag, "size": sz, "download_url": dl, "notes": notes, "available": True, "source": "github", "sha256": ""}
+            elif aname.endswith(".ipa") and "ios" not in assets_map:
+                assets_map["ios"] = {"version": tag, "size": sz, "download_url": dl, "notes": notes, "available": True, "source": "github", "sha256": ""}
         parsed = {"version": tag, "notes": notes, "assets": assets_map, "html_url": str(raw.get("html_url") or "")}
         _gh_release_cache["ts"] = now
         _gh_release_cache["data"] = parsed
@@ -101,6 +103,7 @@ UPDATE_TARGETS: dict[str, tuple[str, bytes, str]] = {
     "pc": ("Instalar_Thalix_Vision.exe", b"MZ", "application/octet-stream"),
     "tv": ("Thalix_Vision_TV.apk", b"PK", "application/vnd.android.package-archive"),
     "mobile": ("Thalix_Vision_Movil.apk", b"PK", "application/vnd.android.package-archive"),
+    "ios": ("Thalix_Vision_iPhone.ipa", b"PK", "application/octet-stream"),
 }
 _update_hash_cache: dict[str, tuple[float, int, str]] = {}
 

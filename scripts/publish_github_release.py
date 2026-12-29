@@ -17,6 +17,7 @@ ASSETS = [
     ("Instalar_Thalix_Vision.exe", "application/octet-stream"),
     ("Thalix_Vision_TV.apk", "application/vnd.android.package-archive"),
     ("Thalix_Vision_Movil.apk", "application/vnd.android.package-archive"),
+    ("Thalix_Vision_iPhone.ipa", "application/octet-stream"),
 ]
 
 

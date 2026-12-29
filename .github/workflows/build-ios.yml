@@ -1,0 +1,79 @@
+name: Build iOS IPA (Thalix Vision iPhone)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ios_mobile/**"
+      - ".github/workflows/build-ios.yml"
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Tag del Release de GitHub donde adjuntar Thalix_Vision_iPhone.ipa (ej. v7.2.1)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios_mobile
+        run: xcodegen generate
+
+      - name: Build unsigned Release for iPhone (iphoneos)
+        run: |
+          xcodebuild \
+            -project ios_mobile/ThalixVision.xcodeproj \
+            -scheme ThalixVision \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath ios_mobile/build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package unsigned Thalix_Vision_iPhone.ipa
+        run: |
+          APP_PATH="ios_mobile/build/Build/Products/Release-iphoneos/ThalixVision.app"
+          EXT_PATH="$APP_PATH/PlugIns/ThalixBroadcastExtension.appex"
+          test -d "$APP_PATH"
+          test -d "$EXT_PATH"
+          rm -rf ios_mobile/ipa_stage Thalix_Vision_iPhone.ipa
+          mkdir -p ios_mobile/ipa_stage/Payload
+          cp -R "$APP_PATH" ios_mobile/ipa_stage/Payload/
+          cd ios_mobile/ipa_stage
+          zip -r -y ../../Thalix_Vision_iPhone.ipa Payload
+          ls -lh ../../Thalix_Vision_iPhone.ipa
+
+      - name: Upload IPA workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Thalix_Vision_iPhone_ipa
+          path: Thalix_Vision_iPhone.ipa
+          retention-days: 90
+
+      - name: Attach IPA to GitHub Release (if tag or release_tag provided)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TARGET_TAG="${{ github.event.inputs.release_tag }}"
+          if [ -z "$TARGET_TAG" ] && [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TARGET_TAG="${{ github.ref_name }}"
+          fi
+          if [ -n "$TARGET_TAG" ]; then
+            gh release upload "$TARGET_TAG" Thalix_Vision_iPhone.ipa --clobber
+          fi
