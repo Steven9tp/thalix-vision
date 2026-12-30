@@ -1,5 +1,5 @@
 #define MyAppName "Thalix Vision"
-#define MyAppVersion "7.2.3"
+#define MyAppVersion "7.2.4"
 #define MyAppPublisher "Thalix"
 #define MyAppExeName "ThalixVision.exe"
 

@@ -453,31 +453,26 @@ class ScreenShareService : Service() {
                 val act = intent?.action ?: return
                 if (act == Intent.ACTION_SCREEN_ON || act == Intent.ACTION_USER_PRESENT) {
                     val gen = sessionGen.get()
+                    val delayMs = if (act == Intent.ACTION_USER_PRESENT) 350L else 650L
                     captureHandler?.postDelayed({
                         if (!isRunning || sessionGen.get() != gen) return@postDelayed
+                        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                        if (!pm.isInteractive) return@postDelayed
                         if (webSocket == null) {
                             connectWebSocket()
                         }
-                        if (h264Active && videoEncoder != null) {
-                            val before = lastRealCodecFrameAt
-                            val b = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }
-                            try { videoEncoder?.setParameters(b) } catch (_: Exception) {}
-                            if (sfuWebSocket == null && sfuPort > 0) {
-                                connectSfuWebSocket()
-                            }
-                            captureHandler?.postDelayed({
-                                if (!isRunning || sessionGen.get() != gen || !h264Active) return@postDelayed
-                                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-                                if (pm.isInteractive && lastRealCodecFrameAt == before && sfuPort > 0 && currentStatus == "accepted") {
-                                    val (w, h, dpi) = computeCaptureSize()
-                                    startOrSwapH264Stream(w, h, dpi)
-                                }
-                            }, 2500L)
-                        } else if (sfuPort > 0 && currentStatus == "accepted") {
+                        if (sfuPort > 0 && currentStatus == "accepted") {
                             val (w, h, dpi) = computeCaptureSize()
+                            // Reiniciar encoder H.264 de forma atómica al encender/desbloquear para evitar congelamiento del Surface
                             startOrSwapH264Stream(w, h, dpi)
+                            if (sfuWebSocket == null || !sfuConnected.get()) {
+                                connectSfuWebSocket()
+                            } else {
+                                val b = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }
+                                try { videoEncoder?.setParameters(b) } catch (_: Exception) {}
+                            }
                         }
-                    }, 500L)
+                    }, delayMs)
                 }
             }
         }

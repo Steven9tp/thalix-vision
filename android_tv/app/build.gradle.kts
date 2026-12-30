@@ -11,12 +11,13 @@ android {
         applicationId = "com.thalix.vision.tv"
         minSdk = 21
         targetSdk = 34
-        versionCode = 19
-        versionName = "7.2.2"
+        versionCode = 20
+        versionName = "7.2.4"
     }
 
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("debug")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
