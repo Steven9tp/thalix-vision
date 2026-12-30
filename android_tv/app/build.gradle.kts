@@ -9,10 +9,10 @@ android {
 
     defaultConfig {
         applicationId = "com.thalix.vision.tv"
-        minSdk = 23
+        minSdk = 21
         targetSdk = 34
-        versionCode = 18
-        versionName = "7.2.1"
+        versionCode = 19
+        versionName = "7.2.2"
     }
 
     buildTypes {

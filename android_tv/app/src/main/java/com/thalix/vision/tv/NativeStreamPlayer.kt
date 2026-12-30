@@ -444,20 +444,34 @@ class NativeStreamPlayer(private val context: Context) {
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
-                val builder = AudioTrack.Builder()
-                    .setAudioAttributes(attrs)
-                    .setAudioFormat(fmt)
-                    .setBufferSizeInBytes(bufSize)
-                    .setTransferMode(AudioTrack.MODE_STREAM)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                val track = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    val builder = AudioTrack.Builder()
+                        .setAudioAttributes(attrs)
+                        .setAudioFormat(fmt)
+                        .setBufferSizeInBytes(bufSize)
+                        .setTransferMode(AudioTrack.MODE_STREAM)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                    }
+                    builder.build()
+                } else {
+                    AudioTrack(
+                        attrs,
+                        fmt,
+                        bufSize,
+                        AudioTrack.MODE_STREAM,
+                        AudioManager.AUDIO_SESSION_ID_GENERATE
+                    )
                 }
-                val track = builder.build()
                 track.play()
                 audioTrack = track
                 audioTrackRate = sampleRate
             }
-            audioTrack?.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                audioTrack?.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
+            } else {
+                audioTrack?.write(pcm, 0, pcm.size)
+            }
         } catch (_: Exception) {
             releaseAudio()
         }

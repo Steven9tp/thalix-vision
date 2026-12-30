@@ -349,12 +349,17 @@ function fallbackCopy(text, onDone) {
 }
 
 // ====== INFO DE RED Y ENLACE SEGURO TV ======
+let lastNetworkInfo = {};
 function applyNetworkInfoToUI(info) {
-  const ip = (info.lan_ips && info.lan_ips[0]) || window.location.hostname || "127.0.0.1";
-  const port = info.port || window.location.port || 8080;
-  const code = info.tv_code || tvConfig.tv_code || "";
-  const fullUrl = (info.tv_urls && info.tv_urls[0]) || `http://${ip}:${port}/tv`;
-  const mobUrl = (info.mobile_urls && info.mobile_urls[0]) || `http://${ip}:${port}/mobile`;
+  if (info && typeof info === "object") {
+    lastNetworkInfo = Object.assign({}, lastNetworkInfo, info);
+  }
+  const src = lastNetworkInfo;
+  const ip = (src.lan_ips && src.lan_ips[0]) || window.location.hostname || "127.0.0.1";
+  const port = src.port || window.location.port || 8080;
+  const code = src.tv_code || tvConfig.tv_code || "";
+  const fullUrl = (src.tv_urls && src.tv_urls[0]) || `http://${ip}:${port}/tv`;
+  const mobUrl = (src.mobile_urls && src.mobile_urls[0]) || `http://${ip}:${port}/mobile`;
 
   document.getElementById("cfg-server-ip").textContent = ip;
   document.getElementById("cfg-server-port").textContent = String(port);
@@ -365,11 +370,11 @@ function applyNetworkInfoToUI(info) {
   const gPinEl = document.getElementById("cfg-guest-pin");
   const gUrlEl = document.getElementById("cfg-guest-url");
   const gEnEl = document.getElementById("cfg-guest-enabled");
-  if (gPinEl && serverInfo.guest_pin) gPinEl.textContent = serverInfo.guest_pin;
-  if (gEnEl && typeof serverInfo.guest_enabled === "boolean") gEnEl.checked = serverInfo.guest_enabled;
+  if (gPinEl && src.guest_pin) gPinEl.textContent = src.guest_pin;
+  if (gEnEl && typeof src.guest_enabled === "boolean") gEnEl.checked = src.guest_enabled;
   if (gUrlEl) {
-    const gUrls = Array.isArray(serverInfo.guest_urls) ? serverInfo.guest_urls : [];
-    gUrlEl.textContent = gUrls[0] || `https://${ip}:${serverInfo.https_port || 8443}/invitado?pin=${serverInfo.guest_pin || ""}`;
+    const gUrls = Array.isArray(src.guest_urls) ? src.guest_urls : [];
+    gUrlEl.textContent = gUrls[0] || `https://${ip}:${src.https_port || 8443}/invitado?pin=${src.guest_pin || ""}`;
   }
 }
 
@@ -559,12 +564,12 @@ document.getElementById("cfg-guest-enabled")?.addEventListener("change", async (
     });
     if (res.ok) {
       const d = await res.json();
-      serverInfo = { ...serverInfo, ...d };
-      renderServerInfo();
+      applyNetworkInfoToUI(d);
     }
   } catch {}
 });
-document.getElementById("btn-guest-new-pin")?.addEventListener("click", async () => {
+document.getElementById("btn-guest-new-pin")?.addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
   try {
     const res = await fetch("/api/guest/config", {
       method: "POST",
@@ -573,8 +578,12 @@ document.getElementById("btn-guest-new-pin")?.addEventListener("click", async ()
     });
     if (res.ok) {
       const d = await res.json();
-      serverInfo = { ...serverInfo, ...d };
-      renderServerInfo();
+      applyNetworkInfoToUI(d);
+      if (btn) {
+        const orig = btn.textContent;
+        btn.textContent = "PIN renovado";
+        setTimeout(() => { btn.textContent = orig; }, 1400);
+      }
     }
   } catch {}
 });

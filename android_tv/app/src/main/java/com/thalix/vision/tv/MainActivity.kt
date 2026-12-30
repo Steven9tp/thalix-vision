@@ -279,7 +279,23 @@ class MainActivity : AppCompatActivity() {
                 error: WebResourceError?
             ) {
                 super.onReceivedError(view, request, error)
-                if (request?.isForMainFrame == true) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && request?.isForMainFrame == true) {
+                    runOnUiThread {
+                        showSetupDialog("No se pudo conectar al servidor. Verifica la IP o busca en la red.")
+                    }
+                }
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onReceivedError(
+                view: WebView?,
+                errorCode: Int,
+                description: String?,
+                failingUrl: String?
+            ) {
+                @Suppress("DEPRECATION")
+                super.onReceivedError(view, errorCode, description, failingUrl)
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
                     runOnUiThread {
                         showSetupDialog("No se pudo conectar al servidor. Verifica la IP o busca en la red.")
                     }
@@ -590,7 +606,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun launchApkInstaller(apkFile: File) {
         try {
-            val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", apkFile)
+            val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", apkFile)
+            } else {
+                Uri.fromFile(apkFile)
+            }
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "application/vnd.android.package-archive")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
