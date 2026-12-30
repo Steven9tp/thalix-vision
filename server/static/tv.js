@@ -516,7 +516,17 @@
         window.ThalixAndroidTV.stopNativeStream();
       }
       if (window.ThalixWebRTC) {
-        window.ThalixWebRTC.sync(visible.filter((p) => p.webrtc_ready).map((p) => p.pc_id));
+        const rtcVisible = visible.filter((p) => !p._isCompany && p.online && p.webrtc_ready);
+        window.ThalixWebRTC.sync(rtcVisible.map((p) => p.pc_id));
+        rtcVisible.forEach((p) => {
+          if (!window.ThalixWebRTC.hasPeer(p.pc_id)) {
+            const tile = gridEl.querySelector(`.tv-tile[data-pc-id="${CSS.escape(p.pc_id)}"]`);
+            const vid = tile && tile.querySelector("video.webrtc-video");
+            if (vid) {
+              window.ThalixWebRTC.attach(p.pc_id, vid, tvConfig.audio_pc_id === p.pc_id && !tvLocalMuted, Number(p.sfu_session || 0));
+            }
+          }
+        });
         window.ThalixWebRTC.setAudioTarget(tvConfig.audio_pc_id, tvLocalMuted);
       }
     }

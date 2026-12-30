@@ -331,8 +331,12 @@
       stopMedia();
       try {
         stream = await navigator.mediaDevices.getDisplayMedia({
-          video: { width: { ideal: 1280 }, frameRate: { ideal: 20 } },
+          video: { displaySurface: "monitor", width: { ideal: 1280 }, frameRate: { ideal: 20 } },
           audio: true,
+          preferCurrentTab: false,
+          selfBrowserSurface: "exclude",
+          surfaceSwitching: "include",
+          monitorTypeSurfaces: "include",
         });
         srcVideo.srcObject = stream;
         await srcVideo.play();
